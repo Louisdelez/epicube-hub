@@ -1,6 +1,6 @@
 [package]
 name = "epicube-hub"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 description = "Epicube Hub : le lanceur des jeux Epicube"
 license = "MIT"
@@ -27,3 +27,4 @@ flate2 = "1.1.11"
 ed25519-dalek = "3.0.0"
 base64 = "0.23.1"
 rand = "0.10.4"
+chrono = "0.4.45"

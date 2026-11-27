@@ -11,6 +11,8 @@ use eframe::egui;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Page de téléchargement de la dernière version.
+/// Dépôt GitHub dont les releases fournissent les mises à jour de l'application.
+pub const GITHUB_REPO: &str = "Louisdelez/epicube-hub";
 pub const RELEASES_URL: &str = "https://github.com/Louisdelez/epicube-hub/releases/latest";
 
 fn main() -> eframe::Result {

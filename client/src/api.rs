@@ -165,6 +165,77 @@ impl Api {
         Self::ok(self.http.get(url).send().await?).await
     }
 
+    /// Dernière version d'Epicube Hub publiée sur GitHub pour ce système.
+    /// `Ok(None)` : la dernière release n'a pas d'exécutable pour ce système.
+    pub async fn hub_latest_github(&self) -> ApiResult<Option<HubRelease>> {
+        #[derive(serde::Deserialize)]
+        struct Asset {
+            name: String,
+            size: i64,
+            browser_download_url: String,
+            #[serde(default)]
+            digest: Option<String>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Release {
+            tag_name: String,
+            #[serde(default)]
+            body: Option<String>,
+            #[serde(default)]
+            published_at: Option<chrono::DateTime<chrono::Utc>>,
+            #[serde(default)]
+            assets: Vec<Asset>,
+        }
+        // Exécutable seul de la release pour ce système.
+        let wanted = match current_platform() {
+            "windows" => "epicube-hub-windows-x86_64.exe",
+            "macos" => "epicube-hub-macos-universal",
+            _ => "epicube-hub-linux-x86_64",
+        };
+        let url = format!(
+            "https://api.github.com/repos/{}/releases/latest",
+            crate::GITHUB_REPO
+        );
+        let res = self
+            .http
+            .get(url)
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await?;
+        let release: Release = Self::json(res).await?;
+        let Some(asset) = release.assets.into_iter().find(|a| a.name == wanted) else {
+            return Ok(None);
+        };
+        // Sans empreinte fournie par GitHub, on ne peut pas vérifier le téléchargement.
+        let Some(sha256) = asset
+            .digest
+            .as_deref()
+            .and_then(|d| d.strip_prefix("sha256:"))
+            .map(str::to_lowercase)
+        else {
+            return Err(ApiFail::msg("Empreinte de la mise à jour indisponible."));
+        };
+        let notes = release
+            .body
+            .as_deref()
+            .unwrap_or_default()
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty() && !l.starts_with('#'))
+            .unwrap_or_default()
+            .chars()
+            .take(160)
+            .collect();
+        Ok(Some(HubRelease {
+            version: release.tag_name.trim().trim_start_matches(['v', 'V']).to_string(),
+            size_bytes: asset.size,
+            sha256,
+            notes,
+            published_at: release.published_at.unwrap_or_else(chrono::Utc::now),
+            download_url: Some(asset.browser_download_url),
+        }))
+    }
+
     pub async fn hub_latest(&self) -> ApiResult<Option<HubRelease>> {
         let req = self
             .get("/api/hub/latest")

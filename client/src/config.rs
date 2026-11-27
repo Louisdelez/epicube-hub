@@ -80,6 +80,9 @@ pub struct Settings {
     pub auto_update_games: bool,
     /// Réduit la fenêtre d'Epicube Hub quand un jeu démarre.
     pub minimize_on_launch: bool,
+    /// Dernière version vers laquelle une mise à jour automatique a été tentée : évite de
+    /// recommencer en boucle si elle n'a pas abouti.
+    pub last_auto_update: Option<String>,
 }
 
 impl Default for Settings {
@@ -88,6 +91,7 @@ impl Default for Settings {
             server_url: std::env::var("EPICUBE_HUB_SERVER").unwrap_or(DEFAULT_SERVER.into()),
             auto_update_games: false,
             minimize_on_launch: false,
+            last_auto_update: None,
         }
     }
 }

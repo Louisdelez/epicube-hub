@@ -35,7 +35,8 @@ l'écran de connexion (« Réglages du serveur »).
 - **Un seul compte partout** : le même compte dans l'application, sur le site et dans les jeux,
   qui sont connectés automatiquement au lancement. Mots de passe hachés avec Argon2id.
 - **Site web** : téléchargement de l'application, connexion et gestion du compte.
-- **Mise à jour de l'application elle-même**, sans réinstallation.
+- **Mise à jour automatique de l'application** : chaque nouvelle release GitHub s'installe
+  toute seule chez les joueurs.
 
 ## Démarrage rapide
 

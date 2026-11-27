@@ -348,10 +348,12 @@ pub async fn self_update(
 ) -> Result<()> {
     let tmp = paths.downloads_dir().join("epicube-hub-update.part");
     let result = async {
-        let res = api
-            .download_hub()
-            .await
-            .map_err(|e| anyhow::anyhow!(e.message))?;
+        // L'exécutable vient de GitHub (adresse directe) ou du serveur Epicube Hub.
+        let res = match &release.download_url {
+            Some(url) => api.download_external(url).await,
+            None => api.download_hub().await,
+        }
+        .map_err(|e| anyhow::anyhow!(e.message))?;
         download_verified(res, &tmp, release.size_bytes, &release.sha256, progress).await?;
         #[cfg(unix)]
         {

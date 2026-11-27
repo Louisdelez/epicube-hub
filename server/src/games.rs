@@ -206,13 +206,14 @@ struct ReleaseRow {
     size_bytes: i64,
     sha256: String,
     created_at: DateTime<Utc>,
+    download_url: Option<String>,
 }
 
 /// Version la plus élevée (au sens semver) publiée pour une plateforme.
 async fn latest_release(state: &AppState, platform: &str) -> AppResult<Option<ReleaseRow>> {
     check_platform(platform)?;
     let rows: Vec<ReleaseRow> = sqlx::query_as(
-        "SELECT version, notes, file_path, size_bytes, sha256, created_at \
+        "SELECT version, notes, file_path, size_bytes, sha256, created_at, download_url \
          FROM hub_releases WHERE platform = $1",
     )
     .bind(platform)
@@ -236,6 +237,7 @@ pub async fn hub_latest(
             sha256: r.sha256,
             notes: r.notes,
             published_at: r.created_at,
+            download_url: r.download_url,
         }
     })))
 }
@@ -247,6 +249,10 @@ pub async fn hub_download(
     let r = latest_release(&state, &q.platform)
         .await?
         .ok_or_else(|| AppError::not_found("Aucune version d'Epicube Hub publiée."))?;
+    // Exécutable hébergé sur GitHub : on y renvoie l'application.
+    if let Some(url) = &r.download_url {
+        return Ok(axum::response::Redirect::temporary(url).into_response());
+    }
     serve_file(
         &state.storage_dir.join(&r.file_path),
         &format!("epicube-hub-{}", r.version),

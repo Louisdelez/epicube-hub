@@ -238,12 +238,99 @@ pub async fn linked_games(state: &AppState, slug: Option<&str>) -> Result<Vec<Li
     .await?)
 }
 
-/// Tâche de fond : relit périodiquement les releases de tous les jeux liés.
-pub fn spawn_sync_loop(state: AppState, every: Duration) {
+/// Système visé par un exécutable d'Epicube Hub publié dans une release, d'après son nom.
+fn hub_platform(asset: &str) -> Option<&'static str> {
+    match asset {
+        "epicube-hub-windows-x86_64.exe" => Some("windows"),
+        "epicube-hub-macos-universal" => Some("macos"),
+        "epicube-hub-linux-x86_64" => Some("linux"),
+        _ => None,
+    }
+}
+
+/// Lit la dernière release d'Epicube Hub et enregistre sa version pour chaque système :
+/// les applications installées se mettent alors à jour toutes seules.
+/// Renvoie la version lue, ou `None` si rien n'a changé depuis la dernière lecture.
+pub async fn sync_hub(state: &AppState, repo: &str, etag: &mut Option<String>) -> Result<Option<String>> {
+    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let mut req = request(state, &url);
+    if let Some(etag) = etag.as_deref() {
+        req = req.header(header::IF_NONE_MATCH, etag);
+    }
+    let res = req.send().await.context("GitHub injoignable")?;
+    match res.status() {
+        StatusCode::NOT_MODIFIED => return Ok(None),
+        StatusCode::NOT_FOUND => bail!("dépôt « {repo} » introuvable ou sans release publiée"),
+        s if !s.is_success() => bail!("GitHub a répondu {s}"),
+        _ => {}
+    }
+    let new_etag = res
+        .headers()
+        .get(header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let release: Release = res.json().await.context("réponse GitHub illisible")?;
+    let version = version_from_tag(&release.tag_name)?;
+    if semver::Version::parse(&version).is_err() {
+        bail!("étiquette « {} » : une version du type 1.2.3 est attendue", release.tag_name);
+    }
+    // Première ligne des notes de la release, pour l'afficher dans l'application.
+    let notes: String = release
+        .body
+        .as_deref()
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))
+        .unwrap_or_default()
+        .chars()
+        .take(160)
+        .collect();
+
+    for asset in &release.assets {
+        let Some(platform) = hub_platform(&asset.name) else {
+            continue;
+        };
+        let sha256 = match asset.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")) {
+            Some(hex) => hex.to_lowercase(),
+            None => remote_sha256(state, &asset.browser_download_url).await?,
+        };
+        sqlx::query(
+            "INSERT INTO hub_releases \
+             (id, version, platform, notes, file_path, size_bytes, sha256, download_url) \
+             VALUES ($1, $2, $3, $4, '', $5, $6, $7) \
+             ON CONFLICT (version, platform) DO UPDATE SET \
+               notes = EXCLUDED.notes, size_bytes = EXCLUDED.size_bytes, \
+               sha256 = EXCLUDED.sha256, download_url = EXCLUDED.download_url, file_path = ''",
+        )
+        .bind(Uuid::new_v4())
+        .bind(&version)
+        .bind(platform)
+        .bind(&notes)
+        .bind(asset.size)
+        .bind(&sha256)
+        .bind(&asset.browser_download_url)
+        .execute(&state.db)
+        .await?;
+    }
+    *etag = new_etag;
+    Ok(Some(version))
+}
+
+/// Tâche de fond : relit périodiquement les releases d'Epicube Hub et de tous les jeux liés.
+pub fn spawn_sync_loop(state: AppState, every: Duration, hub_repo: Option<String>) {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(every);
+        let mut hub_etag = None;
         loop {
             ticker.tick().await;
+            if let Some(repo) = &hub_repo {
+                match sync_hub(&state, repo, &mut hub_etag).await {
+                    Ok(Some(version)) => tracing::info!("GitHub : Epicube Hub → version {version}"),
+                    Ok(None) => {}
+                    Err(e) => tracing::warn!("GitHub : synchronisation d'Epicube Hub échouée : {e:#}"),
+                }
+            }
             match linked_games(&state, None).await {
                 Ok(games) => {
                     for game in games {

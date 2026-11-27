@@ -40,6 +40,9 @@ const COVER_H: f32 = 132.0;
 const RADIUS: u8 = 0;
 
 const REFRESH_EVERY: Duration = Duration::from_secs(60);
+/// Intervalle entre deux recherches de mise à jour de l'application (GitHub limite le
+/// nombre de requêtes sans compte : on reste très en dessous).
+const HUB_CHECK_EVERY: Duration = Duration::from_secs(30 * 60);
 
 // ---------- Messages renvoyés par les tâches de fond ----------
 
@@ -160,6 +163,7 @@ pub struct HubApp {
     games_loaded: bool,
     loading_games: bool,
     last_refresh: Instant,
+    last_hub_check: Instant,
     /// Jeu dont la fiche détaillée est ouverte.
     selected: Option<String>,
     nav: Nav,
@@ -216,6 +220,7 @@ impl HubApp {
             games_loaded: false,
             loading_games: false,
             last_refresh: Instant::now(),
+            last_hub_check: Instant::now(),
             selected: None,
             nav: Nav::Library,
             lib_filter: LibFilter::All,
@@ -242,10 +247,17 @@ impl HubApp {
 
     // ---------- Actions ----------
 
-    fn check_hub_update(&self) {
+    /// Cherche une nouvelle version d'Epicube Hub dans les releases GitHub. Si GitHub ne
+    /// répond pas, on demande au serveur Epicube Hub, qui suit les mêmes releases.
+    fn check_hub_update(&mut self) {
+        self.last_hub_check = Instant::now();
         let api = self.api.clone();
         self.backend.spawn(async move {
-            Event::HubLatest(api.hub_latest().await.ok().flatten())
+            let release = match api.hub_latest_github().await {
+                Ok(release) => release,
+                Err(_) => api.hub_latest().await.ok().flatten(),
+            };
+            Event::HubLatest(release)
         });
     }
 
@@ -465,6 +477,25 @@ impl HubApp {
         }
     }
 
+    /// Installe la nouvelle version d'Epicube Hub sans rien demander, quand c'est possible
+    /// sans rien interrompre. Sinon, le bouton de mise à jour reste proposé.
+    fn auto_update_hub(&mut self) {
+        let UpdateState::Available(release) = &self.update else {
+            return;
+        };
+        let idle = self.running.is_empty() && self.ops.is_empty();
+        // Une seule tentative automatique par version : si elle n'a pas abouti, on ne
+        // recommence pas en boucle à chaque démarrage.
+        let already_tried = self.settings.last_auto_update.as_deref() == Some(release.version.as_str());
+        if !idle || already_tried || !installer::can_self_update() {
+            return;
+        }
+        let release = release.clone();
+        self.settings.last_auto_update = Some(release.version.clone());
+        self.settings.save(&self.paths);
+        self.start_self_update(release);
+    }
+
     fn start_self_update(&mut self, release: HubRelease) {
         // Installation gérée par le système : on renvoie vers la page de téléchargement.
         if !installer::can_self_update() {
@@ -606,6 +637,7 @@ impl HubApp {
                             Some(r) if is_newer(&r.version) => UpdateState::Available(r),
                             _ => UpdateState::None,
                         };
+                        self.auto_update_hub();
                     }
                 }
                 Event::UpdateProgress { done, total } => {
@@ -1525,11 +1557,15 @@ impl HubApp {
 impl eframe::App for HubApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_events();
+        // Mise à jour de l'application : au démarrage, puis régulièrement, même sans être connecté.
+        if self.last_hub_check.elapsed() >= HUB_CHECK_EVERY {
+            self.check_hub_update();
+        }
+        ctx.request_repaint_after(HUB_CHECK_EVERY);
         // Actualisation périodique : c'est ce qui fait apparaître les mises à jour.
         if matches!(self.screen, Screen::Library) {
             if self.last_refresh.elapsed() >= REFRESH_EVERY {
                 self.refresh_games();
-                self.check_hub_update();
             }
             ctx.request_repaint_after(REFRESH_EVERY);
         }

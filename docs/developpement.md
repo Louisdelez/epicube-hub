@@ -92,20 +92,20 @@ marquées *admin* exigent `x-admin-token`.
 
 ### Mise à jour automatique des applications déjà installées
 
-Les applications installées se mettent à jour depuis le serveur, pas depuis GitHub. Après la
-release, publiez l'exécutable de chaque système sur le serveur :
+Rien d'autre à faire : publier la release suffit.
 
-```bash
-cargo run -p epicube-hub-publish -- hub --version 0.2.0 --platform windows \
-    --file epicube-hub.exe --notes "Nouveautés"
-```
+- Au démarrage, puis toutes les 30 minutes, chaque application lit la dernière release du
+  dépôt GitHub (`GITHUB_REPO` dans `client/src/main.rs`). Si une version plus récente existe,
+  elle télécharge l'exécutable de son système, vérifie son empreinte SHA-256, se remplace et
+  redémarre, sans rien demander.
+- La mise à jour attend qu'aucun jeu ne tourne et qu'aucune installation ne soit en cours.
+- Si une mise à jour automatique échoue, elle n'est pas retentée en boucle : le bouton
+  « Mettre à jour » reste proposé.
+- Une application installée par le paquet `.deb` ne peut pas se remplacer elle-même : son
+  bouton de mise à jour ouvre la page de téléchargement.
+- Le numéro de `client/Cargo.toml` doit correspondre à l'étiquette de la release.
 
-Les fichiers à publier sont les exécutables seuls de la release : `epicube-hub-windows-x86_64.exe`,
-`epicube-hub-macos-universal` et `epicube-hub-linux-x86_64`.
-
-Une application installée par le paquet `.deb` ne peut pas se remplacer elle-même : son
-bouton de mise à jour ouvre la page de téléchargement.
-
-Au démarrage puis toutes les minutes, chaque application compare sa version à la plus récente
-publiée pour son système, télécharge l'exécutable, vérifie son empreinte SHA-256, se remplace
-et redémarre.
+Le serveur suit lui aussi ces releases (`HUB_GITHUB_REPO`), pour les applications qui ne
+peuvent pas joindre GitHub et pour les versions antérieures à la 0.1.3, qui interrogent le
+serveur. La commande `epicube-hub-publish hub` reste disponible pour publier un exécutable à
+la main.

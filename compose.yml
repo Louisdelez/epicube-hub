@@ -37,6 +37,7 @@ services:
       ADMIN_TOKEN: ${ADMIN_TOKEN:?définir ADMIN_TOKEN dans .env}
       GITHUB_SYNC_SECONDS: ${GITHUB_SYNC_SECONDS:-120}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      HUB_GITHUB_REPO: ${HUB_GITHUB_REPO:-Louisdelez/epicube-hub}
     volumes:
       - ./data/storage:/data/storage
     ports:

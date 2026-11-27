@@ -97,7 +97,16 @@ async fn main() -> anyhow::Result<()> {
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(120)
         .max(30);
-    github::spawn_sync_loop(state.clone(), std::time::Duration::from_secs(sync_seconds));
+    // Dépôt dont les releases fournissent les mises à jour de l'application (vide : désactivé).
+    let hub_repo = std::env::var("HUB_GITHUB_REPO")
+        .unwrap_or_else(|_| "Louisdelez/epicube-hub".into())
+        .trim()
+        .to_string();
+    github::spawn_sync_loop(
+        state.clone(),
+        std::time::Duration::from_secs(sync_seconds),
+        (!hub_repo.is_empty()).then_some(hub_repo),
+    );
 
     let admin_routes = Router::new()
         .route("/games", post(admin::upsert_game))

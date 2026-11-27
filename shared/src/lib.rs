@@ -141,6 +141,9 @@ pub struct HubRelease {
     pub sha256: String,
     pub notes: String,
     pub published_at: DateTime<Utc>,
+    /// Adresse de téléchargement directe (exécutable hébergé sur GitHub).
+    #[serde(default)]
+    pub download_url: Option<String>,
 }
 
 // ---------- Erreurs ----------
