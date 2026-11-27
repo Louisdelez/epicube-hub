@@ -1194,15 +1194,18 @@ checksum = "cfc1cc505827f4c23eedc297975a0fd038268d41293f389dd8ff3b574aefab19"
 
 [[package]]
 name = "epicube-hub"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "directories",
+ "ed25519-dalek",
  "eframe",
  "epicube-hub-shared",
  "flate2",
  "futures-util",
  "hex",
+ "rand",
  "reqwest",
  "self-replace",
  "semver",
@@ -1235,12 +1238,15 @@ dependencies = [
  "anyhow",
  "argon2",
  "axum",
+ "base64 0.23.1",
  "chrono",
  "dotenvy",
+ "ed25519-dalek",
  "epicube-hub-shared",
  "futures-util",
  "hex",
  "jsonwebtoken",
+ "rand",
  "reqwest",
  "semver",
  "serde",

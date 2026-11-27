@@ -89,7 +89,7 @@ Voir [Publier un jeu](publier-un-jeu.md) pour le détail des commandes.
 | Dossier | Contenu |
 |---|---|
 | `data/postgres/` | La base de données (comptes, jeux, bibliothèques) |
-| `data/storage/` | Les fichiers envoyés au serveur |
+| `data/storage/` | Les fichiers envoyés au serveur, et la clé de signature des comptes (`cle-comptes`) |
 | `data/caddy/` | Les certificats HTTPS (production) |
 | `data/client/` | Les données de l'application lancée en développement |
 | `.env` | Les secrets |

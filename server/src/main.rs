@@ -3,6 +3,7 @@
 mod admin;
 mod auth;
 mod error;
+mod game_tokens;
 mod games;
 mod github;
 mod web;
@@ -24,6 +25,8 @@ pub struct AppState {
     pub jwt_secret: Arc<str>,
     pub admin_token: Arc<str>,
     pub storage_dir: Arc<PathBuf>,
+    /// Clé qui signe les jetons de jeu (compte unique dans les jeux).
+    pub account_key: Arc<ed25519_dalek::SigningKey>,
     pub http: reqwest::Client,
     /// Jeton GitHub facultatif (dépôts privés, limite de requêtes plus haute).
     pub github_token: Option<Arc<str>>,
@@ -67,10 +70,17 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("échec des migrations")?;
 
+    let account_key = game_tokens::load_or_create_key(&storage_dir)?;
+    tracing::info!(
+        "clé publique des comptes (à inscrire dans les jeux) : {}",
+        game_tokens::public_key_text(&account_key)
+    );
+
     let state = AppState {
         db,
         jwt_secret: jwt_secret.into(),
         admin_token: admin_token.into(),
+        account_key: Arc::new(account_key),
         storage_dir: Arc::new(storage_dir),
         http: reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(10))
@@ -105,6 +115,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/auth/me", get(auth::me))
         .route("/api/auth/password", post(auth::change_password))
         .route("/api/auth/email", post(auth::change_email))
+        .route("/api/auth/game-token", post(game_tokens::game_token))
+        .route("/api/auth/service-key", get(game_tokens::service_key))
         .route("/api/games", get(games::list_games))
         .route(
             "/api/library/{slug}",

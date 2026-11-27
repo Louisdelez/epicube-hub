@@ -1,7 +1,7 @@
 //! Client HTTP du serveur.
 
 use epicube_hub_shared::{
-    current_arch, current_platform, ApiError, AuthResponse, ChangePasswordRequest, GameInfo, HubRelease,
+    current_arch, current_platform, ApiError, AuthResponse, ChangePasswordRequest, GameInfo, GameTokenRequest, GameTokenResponse, HubRelease,
     LoginRequest, RegisterRequest, User,
 };
 use reqwest::{Response, StatusCode};
@@ -118,6 +118,15 @@ impl Api {
         };
         Self::ok(self.authed(self.http.post(url)).json(&body).send().await?).await?;
         Ok(())
+    }
+
+    /// Demande un jeton de jeu pour le compte connecté.
+    pub async fn game_token(&self, session_key: &str) -> ApiResult<GameTokenResponse> {
+        let url = format!("{}/api/auth/game-token", self.base);
+        let body = GameTokenRequest {
+            session_key: session_key.to_string(),
+        };
+        Self::json(self.authed(self.http.post(url)).json(&body).send().await?).await
     }
 
     pub async fn add_to_library(&self, slug: &str) -> ApiResult<()> {

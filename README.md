@@ -32,7 +32,8 @@ l'écran de connexion (« Réglages du serveur »).
   automatiquement si le joueur le souhaite. Les sauvegardes et réglages sont conservés.
 - **Synchronisation avec GitHub** : un jeu lié à un dépôt GitHub suit ses releases tout seul.
 - **Téléchargements vérifiés** : taille et empreinte SHA-256 contrôlées avant toute installation.
-- **Comptes** : inscription et connexion, mots de passe hachés avec Argon2id.
+- **Un seul compte partout** : le même compte dans l'application, sur le site et dans les jeux,
+  qui sont connectés automatiquement au lancement. Mots de passe hachés avec Argon2id.
 - **Site web** : téléchargement de l'application, connexion et gestion du compte.
 - **Mise à jour de l'application elle-même**, sans réinstallation.
 
@@ -55,6 +56,7 @@ Toutes les données restent dans le dossier du projet, sous `data/`. Le passage 
 - [Docker : du développement à la production](docs/docker.md)
 - [Installer le serveur sans Docker](docs/serveur.md)
 - [Publier un jeu et le synchroniser avec GitHub](docs/publier-un-jeu.md)
+- [Un seul compte, partout : brancher un jeu](docs/comptes.md)
 - [Développement, architecture et publication d'une version](docs/developpement.md)
 
 ## Organisation du projet

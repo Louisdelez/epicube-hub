@@ -292,7 +292,13 @@ pub fn uninstall_game(paths: &Paths, slug: &str, preserve: &[String], wipe: bool
 }
 
 /// Démarre le jeu dans son dossier d'installation.
-pub fn launch_game(paths: &Paths, slug: &str, game: &InstalledGame) -> Result<Child> {
+/// `env` : variables remises au jeu (compte du joueur).
+pub fn launch_game(
+    paths: &Paths,
+    slug: &str,
+    game: &InstalledGame,
+    env: &[(&str, &str)],
+) -> Result<Child> {
     let dir = paths.game_dir(slug);
     let exe: PathBuf = dir.join(&game.executable);
     if !exe.exists() {
@@ -301,10 +307,17 @@ pub fn launch_game(paths: &Paths, slug: &str, game: &InstalledGame) -> Result<Ch
     // Sur macOS, un bundle « .app » se lance avec `open` (-W : attendre sa fermeture).
     let mut cmd = if cfg!(target_os = "macos") && exe.extension().is_some_and(|e| e == "app") {
         let mut c = Command::new("open");
-        c.arg("-W").arg(&exe);
+        c.arg("-W");
+        // `open` ne transmet pas l'environnement : il faut le lui indiquer explicitement.
+        for (name, value) in env {
+            c.arg("--env").arg(format!("{name}={value}"));
+        }
+        c.arg(&exe);
         c
     } else {
-        Command::new(&exe)
+        let mut c = Command::new(&exe);
+        c.envs(env.iter().copied());
+        c
     };
     cmd.current_dir(exe.parent().unwrap_or(&dir));
     cmd.spawn()

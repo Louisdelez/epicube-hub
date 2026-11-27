@@ -54,6 +54,8 @@ marquées *admin* exigent `x-admin-token`.
 | GET | `/api/auth/me` | session | Compte connecté |
 | POST | `/api/auth/password` | session | Changer de mot de passe |
 | POST | `/api/auth/email` | session | Changer d'adresse e-mail |
+| POST | `/api/auth/game-token` | session | Jeton de jeu pour le compte connecté |
+| GET | `/api/auth/service-key` | public | Clé publique qui vérifie les jetons de jeu |
 | GET | `/api/games?platform=&arch=` | session | Catalogue, avec la dernière version par système |
 | POST / DELETE | `/api/library/{slug}` | session | Ajouter ou retirer un jeu de sa bibliothèque |
 | GET | `/api/games/{slug}/download` | session | Télécharger un jeu de sa bibliothèque |

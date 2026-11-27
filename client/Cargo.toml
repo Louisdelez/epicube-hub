@@ -1,6 +1,6 @@
 [package]
 name = "epicube-hub"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "Epicube Hub : le lanceur des jeux Epicube"
 license = "MIT"
@@ -24,3 +24,6 @@ uuid = "1.29.3"
 zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
 tar = "0.4.46"
 flate2 = "1.1.11"
+ed25519-dalek = "3.0.0"
+base64 = "0.23.1"
+rand = "0.10.4"

@@ -43,6 +43,10 @@ impl Paths {
     fn settings_file(&self) -> PathBuf {
         self.root.join("settings.json")
     }
+    /// Dernière session de jeu obtenue (jeton et clé de session).
+    pub fn game_session_file(&self) -> PathBuf {
+        self.root.join("game-session.json")
+    }
     fn session_file(&self) -> PathBuf {
         self.root.join("session.json")
     }

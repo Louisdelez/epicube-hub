@@ -92,13 +92,14 @@ pub async fn register(
     let username = req.username.trim().to_string();
     let email = req.email.trim().to_lowercase();
 
-    if !(3..=24).contains(&username.chars().count())
+    // 16 caractères au plus : c'est la limite des pseudos dans les jeux.
+    if !(3..=crate::game_tokens::NAME_MAX).contains(&username.chars().count())
         || !username
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
     {
         return Err(AppError::bad(
-            "Le nom d'utilisateur doit faire 3 à 24 caractères (lettres, chiffres, _ et -).",
+            "Le nom d'utilisateur doit faire 3 à 16 caractères (lettres, chiffres, _ et -).",
         ));
     }
     if !email_is_valid(&email) {

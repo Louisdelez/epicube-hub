@@ -17,6 +17,7 @@ use epicube_hub_shared::{
 
 use crate::{
     api::{Api, ApiFail, ApiResult},
+    game_auth::{self, GameSession},
     config::{Installed, InstalledGame, Paths, Session, Settings},
     installer, VERSION,
 };
@@ -50,6 +51,8 @@ enum Event {
     Extracting { slug: String },
     Installed { slug: String, result: Result<InstalledGame, String> },
     Uninstalled { slug: String, result: Result<(), String> },
+    /// La session de jeu est prête (ou indisponible) : on peut lancer le jeu.
+    GameReady { slug: String, session: Option<GameSession> },
     GameExited { slug: String },
     HubLatest(Option<HubRelease>),
     LibraryChanged(ApiResult<()>),
@@ -291,6 +294,7 @@ impl HubApp {
 
     fn logout(&mut self, message: Option<String>) {
         Session { token: None }.save(&self.paths);
+        game_auth::forget(&self.paths);
         self.api = Api::new(&self.settings.server_url, None);
         self.user = None;
         self.games.clear();
@@ -413,14 +417,35 @@ impl HubApp {
             .spawn(async move { Event::PasswordChanged(api.change_password(current, new).await) });
     }
 
+    /// Lance un jeu. On obtient d'abord la session de jeu du compte, pour que le joueur
+    /// y soit connecté sans rien saisir.
     fn play(&mut self, slug: &str) {
+        if self.running.contains(slug) || !self.installed.games.contains_key(slug) {
+            return;
+        }
+        self.notice = None;
+        // Marqué « en cours » tout de suite : un double clic ne lance pas le jeu deux fois.
+        self.running.insert(slug.into());
+        let (api, paths, slug) = (self.api.clone(), self.paths.clone(), slug.to_string());
+        let user_id = self.user.as_ref().map(|u| u.id);
+        self.backend.spawn(async move {
+            let session = match user_id {
+                Some(id) => game_auth::obtain(&api, &paths, id).await,
+                None => None,
+            };
+            Event::GameReady { slug, session }
+        });
+    }
+
+    fn launch(&mut self, slug: &str, session: Option<GameSession>) {
         let Some(game) = self.installed.games.get(slug) else {
+            self.running.remove(slug);
             return;
         };
-        match installer::launch_game(&self.paths, slug, game) {
+        let env = session.as_ref().map(|s| s.env());
+        let env: &[(&str, &str)] = env.as_ref().map_or(&[], |e| e.as_slice());
+        match installer::launch_game(&self.paths, slug, game, env) {
             Ok(mut child) => {
-                self.notice = None;
-                self.running.insert(slug.into());
                 if self.settings.minimize_on_launch {
                     self.backend
                         .emitter
@@ -433,7 +458,10 @@ impl HubApp {
                     emitter.emit(Event::GameExited { slug });
                 });
             }
-            Err(e) => self.notice = Some(format!("{e:#}")),
+            Err(e) => {
+                self.running.remove(slug);
+                self.notice = Some(format!("{e:#}"));
+            }
         }
     }
 
@@ -542,6 +570,7 @@ impl HubApp {
                         Err(e) => self.notice = Some(format!("Désinstallation échouée : {e}")),
                     }
                 }
+                Event::GameReady { slug, session } => self.launch(&slug, session),
                 Event::GameExited { slug } => {
                     self.running.remove(&slug);
                 }

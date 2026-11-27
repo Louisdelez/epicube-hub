@@ -4,6 +4,7 @@
 mod api;
 mod app;
 mod config;
+mod game_auth;
 mod installer;
 
 use eframe::egui;

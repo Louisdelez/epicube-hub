@@ -60,6 +60,27 @@ pub struct ChangeEmailRequest {
     pub email: String,
 }
 
+/// Demande d'un jeton de jeu : l'application fournit la clé publique de sa session
+/// (Ed25519, 32 octets en base64url), dont elle garde la partie privée.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GameTokenRequest {
+    pub session_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GameTokenResponse {
+    /// Jeton signé (JWT EdDSA) à remettre au jeu.
+    pub token: String,
+    /// Fin de validité, en secondes depuis 1970.
+    pub expires_at: i64,
+}
+
+/// Clé publique du service de comptes (base64url), que les jeux utilisent pour vérifier les jetons.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServiceKeyResponse {
+    pub key: String,
+}
+
 // ---------- Jeux ----------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
