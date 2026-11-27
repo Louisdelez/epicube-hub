@@ -1,0 +1,144 @@
+//! Emplacements sur disque, réglages, session et liste des jeux installés.
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
+
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+
+pub const DEFAULT_SERVER: &str = "http://127.0.0.1:8080";
+
+#[derive(Clone)]
+pub struct Paths {
+    root: PathBuf,
+}
+
+impl Paths {
+    pub fn new() -> Self {
+        // EPICUBE_HUB_DATA_DIR permet d'isoler plusieurs installations (tests, développement).
+        let root = std::env::var_os("EPICUBE_HUB_DATA_DIR")
+            .map(PathBuf::from)
+            .or_else(|| {
+                directories::ProjectDirs::from("", "", "EpicubeHub")
+                    .map(|d| d.data_dir().to_path_buf())
+            })
+            .unwrap_or_else(|| PathBuf::from("epicube-hub-data"));
+        let paths = Self { root };
+        let _ = fs::create_dir_all(paths.games_dir());
+        let _ = fs::create_dir_all(paths.downloads_dir());
+        paths
+    }
+
+    pub fn games_dir(&self) -> PathBuf {
+        self.root.join("games")
+    }
+    pub fn game_dir(&self, slug: &str) -> PathBuf {
+        self.games_dir().join(slug)
+    }
+    pub fn downloads_dir(&self) -> PathBuf {
+        self.root.join("downloads")
+    }
+    fn settings_file(&self) -> PathBuf {
+        self.root.join("settings.json")
+    }
+    fn session_file(&self) -> PathBuf {
+        self.root.join("session.json")
+    }
+    fn installed_file(&self) -> PathBuf {
+        self.root.join("installed.json")
+    }
+}
+
+fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
+    fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save<T: Serialize>(path: &Path, value: &T) {
+    if let Ok(bytes) = serde_json::to_vec_pretty(value) {
+        // Écriture atomique : fichier temporaire puis renommage.
+        let tmp = path.with_extension("tmp");
+        if fs::write(&tmp, bytes).is_ok() {
+            let _ = fs::rename(&tmp, path);
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct Settings {
+    pub server_url: String,
+    /// Installe les nouvelles versions des jeux dès qu'elles sont détectées.
+    pub auto_update_games: bool,
+    /// Réduit la fenêtre d'Epicube Hub quand un jeu démarre.
+    pub minimize_on_launch: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            server_url: std::env::var("EPICUBE_HUB_SERVER").unwrap_or(DEFAULT_SERVER.into()),
+            auto_update_games: false,
+            minimize_on_launch: false,
+        }
+    }
+}
+
+impl Settings {
+    pub fn load(paths: &Paths) -> Self {
+        load(&paths.settings_file())
+    }
+    pub fn save(&self, paths: &Paths) {
+        save(&paths.settings_file(), self);
+    }
+}
+
+#[derive(Serialize, Deserialize, Default)]
+pub struct Session {
+    pub token: Option<String>,
+}
+
+impl Session {
+    pub fn load(paths: &Paths) -> Self {
+        load(&paths.session_file())
+    }
+    pub fn save(&self, paths: &Paths) {
+        let file = paths.session_file();
+        save(&file, self);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&file, fs::Permissions::from_mode(0o600));
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct InstalledGame {
+    pub version: String,
+    pub executable: String,
+    /// Fichiers et dossiers conservés lors des mises à jour (sauvegardes, réglages).
+    #[serde(default)]
+    pub preserve: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+pub struct Installed {
+    pub games: BTreeMap<String, InstalledGame>,
+}
+
+impl Installed {
+    pub fn load(paths: &Paths) -> Self {
+        let mut installed: Self = load(&paths.installed_file());
+        // Oublie les jeux dont le dossier a été supprimé à la main.
+        installed.games.retain(|slug, _| paths.game_dir(slug).is_dir());
+        installed
+    }
+    pub fn save(&self, paths: &Paths) {
+        save(&paths.installed_file(), self);
+    }
+}

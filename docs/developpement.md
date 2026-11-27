@@ -1,0 +1,97 @@
+# Développement
+
+## Architecture
+
+```
+application (client/)  ──┐
+site web (web/)        ──┼──>  serveur (server/)  ──>  PostgreSQL
+outil de publication   ──┘            │
+(publish/)                            └──>  API GitHub (releases des jeux liés)
+```
+
+- **`client/`** — l'application. Interface en egui / eframe, rendue avec wgpu. Les opérations
+  longues (réseau, décompression) tournent dans un runtime tokio et renvoient des événements
+  à l'interface.
+  - `app.rs` : état et interface ; `api.rs` : client HTTP ; `installer.rs` : téléchargement
+    vérifié, installation, lancement, mise à jour de l'application ; `config.rs` : fichiers
+    locaux.
+- **`server/`** — serveur axum.
+  - `auth.rs` : comptes et sessions ; `games.rs` : catalogue, bibliothèques, téléchargements ;
+    `admin.rs` : publication ; `github.rs` : synchronisation des releases ; `web.rs` : site.
+- **`shared/`** — types sérialisés communs.
+- **`publish/`** — outil en ligne de commande.
+
+## Compiler et lancer
+
+```bash
+cargo build --workspace
+cargo run -p epicube-hub            # l'application
+cd server && cargo run              # le serveur (lit server/.env)
+```
+
+Variables utiles pour l'application :
+
+| Variable | Rôle |
+|---|---|
+| `EPICUBE_HUB_SERVER` | Adresse du serveur proposée par défaut |
+| `EPICUBE_HUB_DATA_DIR` | Dossier de données (session, réglages, jeux installés) |
+
+Sous Linux, la compilation demande quelques bibliothèques système :
+
+```bash
+sudo apt-get install -y libxkbcommon-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+```
+
+## API du serveur
+
+Les routes marquées *session* exigent l'en-tête `Authorization: Bearer <jeton>` ; celles
+marquées *admin* exigent `x-admin-token`.
+
+| Méthode | Route | Accès | Rôle |
+|---|---|---|---|
+| POST | `/api/auth/register` | public | Créer un compte |
+| POST | `/api/auth/login` | public | Se connecter |
+| GET | `/api/auth/me` | session | Compte connecté |
+| POST | `/api/auth/password` | session | Changer de mot de passe |
+| POST | `/api/auth/email` | session | Changer d'adresse e-mail |
+| GET | `/api/games?platform=&arch=` | session | Catalogue, avec la dernière version par système |
+| POST / DELETE | `/api/library/{slug}` | session | Ajouter ou retirer un jeu de sa bibliothèque |
+| GET | `/api/games/{slug}/download` | session | Télécharger un jeu de sa bibliothèque |
+| GET | `/api/hub/latest?platform=` | public | Dernière version de l'application |
+| GET | `/api/hub/download?platform=` | public | Exécutable de l'application |
+| POST | `/api/admin/games` | admin | Créer ou modifier un jeu |
+| DELETE | `/api/admin/games/{slug}` | admin | Supprimer un jeu |
+| POST | `/api/admin/games/{slug}/versions` | admin | Envoyer une version |
+| POST | `/api/admin/games/{slug}/github` | admin | Lier un jeu à un dépôt GitHub |
+| POST | `/api/admin/hub` | admin | Envoyer une version de l'application |
+
+## Publier une version de l'application
+
+1. Augmenter `version` dans `client/Cargo.toml`, puis valider le changement.
+2. Poser une étiquette et l'envoyer :
+
+   ```bash
+   git tag v0.2.0
+   git push origin main v0.2.0
+   ```
+
+3. GitHub Actions (`.github/workflows/build.yml`) compile l'application pour Windows, macOS
+   (application universelle) et Linux, puis attache les archives à la release. Le bouton de
+   téléchargement du site pointe automatiquement vers cette nouvelle release.
+
+### Mise à jour automatique des applications déjà installées
+
+Les applications installées se mettent à jour depuis le serveur, pas depuis GitHub. Après la
+release, publiez l'exécutable de chaque système sur le serveur :
+
+```bash
+cargo run -p epicube-hub-publish -- hub --version 0.2.0 --platform windows \
+    --file epicube-hub.exe --notes "Nouveautés"
+```
+
+- Windows et Linux : l'exécutable contenu dans l'archive de la release.
+- macOS : le fichier `epicube-hub-macos-universal` de la release.
+
+Au démarrage puis toutes les minutes, chaque application compare sa version à la plus récente
+publiée pour son système, télécharge l'exécutable, vérifie son empreinte SHA-256, se remplace
+et redémarre.

@@ -1,0 +1,200 @@
+/* Epicube Hub — site web. Noir et blanc, angles droits, comme l'application. */
+:root {
+  --bg: #0a0a0a;
+  --surface: #161616;
+  --raised: #262626;
+  --border: #303030;
+  --text: #f5f5f5;
+  --muted: #8c8c8c;
+  --accent: #f5f5f5;
+  --on-accent: #0a0a0a;
+  --width: 1040px;
+}
+
+* { box-sizing: border-box; }
+
+html { color-scheme: dark; }
+
+body {
+  margin: 0;
+  /* Tout tient dans la fenêtre : pas de défilement de la page. */
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+a { color: inherit; }
+h1, h2, p { margin: 0; }
+[hidden] { display: none !important; }
+
+:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+
+.muted { color: var(--muted); }
+.small { font-size: 14px; }
+
+/* ---------- En-tête ---------- */
+.site-header {
+  width: 100%;
+  max-width: var(--width);
+  margin: 0 auto;
+  padding: 22px 28px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.brand img { width: 30px; height: 30px; display: block; }
+
+.site-nav { display: flex; align-items: center; gap: 10px; }
+
+/* ---------- Boutons ---------- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 42px;
+  padding: 0 20px;
+  border: 1px solid transparent;
+  border-radius: 0;
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color .12s, opacity .12s;
+}
+.btn:hover { background: #333; }
+.btn.primary { background: var(--accent); color: var(--on-accent); }
+.btn.primary:hover { background: #d9d9d9; }
+.btn.ghost { background: transparent; border-color: var(--border); }
+.btn.ghost:hover { background: var(--surface); }
+.btn.large { min-height: 56px; padding: 0 34px; font-size: 18px; }
+.btn.block { width: 100%; }
+.btn[disabled], .btn[aria-disabled="true"] {
+  background: var(--surface);
+  color: var(--muted);
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+/* Avatar rond, comme dans l'application */
+.avatar {
+  width: 34px; height: 34px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--on-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+}
+.account-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  text-decoration: none;
+  font-weight: 600;
+}
+
+/* ---------- Accueil ---------- */
+main { flex: 1; min-height: 0; width: 100%; max-width: var(--width); margin: 0 auto; padding: 0 28px; }
+
+.home {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 36px;
+  text-align: center;
+}
+.home h1 { font-size: clamp(44px, 9vw, 92px); line-height: 1; letter-spacing: -0.04em; font-weight: 650; }
+
+/* ---------- Connexion ---------- */
+.auth {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 28px;
+  min-height: 0;
+}
+.auth-box { width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: 12px; }
+.auth-box .logo { width: 52px; height: 52px; margin: 0 auto 6px; display: block; }
+.auth-box h1 { font-size: 28px; font-weight: 650; text-align: center; letter-spacing: -0.01em; margin-bottom: 12px; }
+.switch { text-align: center; color: var(--muted); margin-top: 6px; }
+.switch button {
+  background: none; border: 0; padding: 0;
+  color: var(--text); font: inherit; cursor: pointer;
+  text-decoration: underline; text-underline-offset: 3px;
+}
+
+/* ---------- Champs ---------- */
+form { display: flex; flex-direction: column; gap: 12px; }
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field label { font-size: 14px; color: var(--muted); }
+input {
+  width: 100%;
+  min-height: 46px;
+  padding: 0 14px;
+  background: #181818;
+  border: 1px solid var(--border);
+  border-radius: 0;
+  color: var(--text);
+  font: inherit;
+}
+input::placeholder { color: #6a6a6a; }
+input:hover { border-color: #4a4a4a; }
+input:focus { outline: none; border-color: var(--text); }
+
+.message { font-size: 15px; min-height: 0; }
+.message.error { color: var(--text); border-left: 2px solid var(--text); padding-left: 12px; }
+.message.ok { color: var(--muted); }
+
+/* ---------- Compte ---------- */
+.account { padding: 28px 0 40px; max-width: 680px; }
+.account h1 { font-size: 34px; font-weight: 650; letter-spacing: -0.02em; margin-bottom: 24px; }
+.row {
+  background: var(--surface);
+  padding: 16px 20px;
+  margin-bottom: 2px;
+}
+.row-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 42px; }
+.row-title { font-weight: 500; }
+.row-desc { color: var(--muted); font-size: 14px; }
+.row-value { color: var(--muted); overflow-wrap: anywhere; text-align: right; }
+.row form { margin-top: 16px; max-width: 380px; }
+.row form .actions { display: flex; gap: 10px; }
+
+/* ---------- Pied de page ---------- */
+.site-footer {
+  flex: none;
+  padding: 18px 28px 22px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+/* La page du compte peut dépasser quand un formulaire est ouvert : seul son contenu défile. */
+body[data-page="account"] main { overflow-y: auto; }
+
+@media (max-width: 720px) {
+  .btn.large { width: 100%; }
+  .row-head { align-items: flex-start; flex-direction: column; }
+  .row-value { text-align: left; }
+}

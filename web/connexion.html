@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connexion — Epicube Hub</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body data-page="auth">
+  <header class="site-header">
+    <a class="brand" href="/"><img src="/favicon.svg" alt="">Epicube Hub</a>
+  </header>
+
+  <div class="auth">
+    <div class="auth-box">
+      <img class="logo" src="/favicon.svg" alt="">
+      <h1 id="auth-title">Connexion</h1>
+
+      <form id="auth-form" novalidate>
+        <div class="field">
+          <label for="username" id="username-label">Nom d'utilisateur ou e-mail</label>
+          <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+        </div>
+        <div class="field" id="email-field" hidden>
+          <label for="email">Adresse e-mail</label>
+          <input id="email" name="email" type="email" autocomplete="email">
+        </div>
+        <div class="field">
+          <label for="password" id="password-label">Mot de passe</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" required>
+        </div>
+        <div class="field" id="confirm-field" hidden>
+          <label for="confirm">Confirmer le mot de passe</label>
+          <input id="confirm" name="confirm" type="password" autocomplete="new-password">
+        </div>
+        <p class="message error" id="auth-message" role="alert" hidden></p>
+        <button class="btn primary block" id="auth-submit" type="submit">Se connecter</button>
+      </form>
+
+      <p class="switch"><span id="switch-text">Pas encore de compte ?</span> <button type="button" id="switch">Créer un compte</button></p>
+    </div>
+  </div>
+  <footer class="site-footer">© 2026 Epicube Hub</footer>
+  <script src="/assets/app.js"></script>
+</body>
+</html>

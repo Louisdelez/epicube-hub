@@ -1,0 +1,12 @@
+[package]
+name = "epicube-hub-shared"
+version = "0.1.0"
+edition = "2024"
+description = "Types partagés d'Epicube Hub"
+license = "MIT"
+repository = "https://github.com/Louisdelez/epicube-hub"
+
+[dependencies]
+chrono = { version = "0.4.45", features = ["serde"] }
+serde = { version = "1.0.229", features = ["derive"] }
+uuid = { version = "1.29.3", features = ["serde"] }

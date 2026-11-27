@@ -1,0 +1,70 @@
+# Epicube Hub
+
+Le lanceur des jeux Epicube : une application native pour installer ses jeux, les lancer et
+les garder à jour, avec son serveur et son site web. Écrit en Rust, pour Windows, macOS et Linux.
+
+## Télécharger
+
+Les versions prêtes à l'emploi sont dans la
+[dernière release](https://github.com/Louisdelez/epicube-hub/releases/latest).
+
+| Système | Fichier | Lancement |
+|---|---|---|
+| Windows 10 / 11 | `epicube-hub-windows-x86_64.zip` | Décompresser, puis ouvrir `epicube-hub.exe` |
+| macOS 11 ou plus récent (Intel et Apple Silicon) | `epicube-hub-macos-universal.zip` | Décompresser, puis ouvrir `Epicube Hub` |
+| Linux x86_64 | `epicube-hub-linux-x86_64.tar.gz` | Décompresser, puis lancer `./epicube-hub` |
+
+L'application n'est pas signée par un éditeur reconnu : au premier lancement, Windows affiche
+« Windows a protégé votre ordinateur » (choisir *Informations complémentaires* puis *Exécuter
+quand même*) et macOS demande une confirmation dans *Réglages Système › Confidentialité et
+sécurité › Ouvrir quand même*.
+
+Epicube Hub a besoin d'un serveur Epicube Hub pour fonctionner : son adresse se règle sur
+l'écran de connexion (« Réglages du serveur »).
+
+## Ce que fait Epicube Hub
+
+- **Boutique et bibliothèque** : obtenir un jeu, l'installer, le lancer, le désinstaller.
+- **Mises à jour** : chaque nouvelle version d'un jeu est proposée dès sa sortie, ou installée
+  automatiquement si le joueur le souhaite. Les sauvegardes et réglages sont conservés.
+- **Synchronisation avec GitHub** : un jeu lié à un dépôt GitHub suit ses releases tout seul.
+- **Téléchargements vérifiés** : taille et empreinte SHA-256 contrôlées avant toute installation.
+- **Comptes** : inscription et connexion, mots de passe hachés avec Argon2id.
+- **Site web** : téléchargement de l'application, connexion et gestion du compte.
+- **Mise à jour de l'application elle-même**, sans réinstallation.
+
+## Démarrage rapide (développement)
+
+Il faut [Rust](https://rustup.rs) et PostgreSQL.
+
+```bash
+createdb epicube_hub
+cp server/.env.example server/.env    # puis modifier JWT_SECRET et ADMIN_TOKEN
+cd server && cargo run --release       # serveur et site sur http://127.0.0.1:8080
+```
+
+Dans un autre terminal, à la racine du projet :
+
+```bash
+cargo run -p epicube-hub --release     # l'application
+```
+
+## Documentation
+
+- [Installer et configurer le serveur](docs/serveur.md)
+- [Publier un jeu et le synchroniser avec GitHub](docs/publier-un-jeu.md)
+- [Développement, architecture et publication d'une version](docs/developpement.md)
+
+## Organisation du projet
+
+| Dossier | Rôle |
+|---|---|
+| `client/` | L'application : interface native rendue avec wgpu (egui / eframe). |
+| `server/` | Le serveur HTTP (axum) : comptes, catalogue, bibliothèques, synchronisation GitHub, site web. |
+| `web/` | Le site web : accueil et téléchargement, connexion, compte. |
+| `publish/` | Outil en ligne de commande pour publier des jeux et des versions de l'application. |
+| `shared/` | Types échangés entre l'application, le serveur et l'outil de publication. |
+
+## Licence
+
+[MIT](LICENSE)

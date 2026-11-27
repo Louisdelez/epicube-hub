@@ -1,0 +1,6 @@
+/target
+.env
+/server/storage
+/storage
+/server/server.log
+/server/compte-test.txt

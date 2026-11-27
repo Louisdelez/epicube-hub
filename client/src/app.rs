@@ -1,0 +1,1810 @@
+//! État de l'application et interface.
+
+use std::{
+    collections::{HashMap, HashSet},
+    future::Future,
+    sync::mpsc::{channel, Receiver, Sender},
+    time::{Duration, Instant},
+};
+
+use eframe::egui::{
+    self, Align, Align2, Button, Color32, CornerRadius, CursorIcon, Frame, Label, Layout, Margin,
+    ProgressBar, RichText, Sense, Stroke, TextEdit, UiBuilder,
+};
+use epicube_hub_shared::{
+    AuthResponse, GameInfo, GameVersionInfo, HubRelease, LoginRequest, RegisterRequest, User,
+};
+
+use crate::{
+    api::{Api, ApiFail, ApiResult},
+    config::{Installed, InstalledGame, Paths, Session, Settings},
+    installer, VERSION,
+};
+
+const BG: Color32 = Color32::from_rgb(10, 10, 10);
+const SURFACE: Color32 = Color32::from_rgb(22, 22, 22);
+const RAISED: Color32 = Color32::from_rgb(38, 38, 38);
+const BORDER: Color32 = Color32::from_rgb(48, 48, 48);
+const TEXT: Color32 = Color32::from_rgb(245, 245, 245);
+const MUTED: Color32 = Color32::from_rgb(140, 140, 140);
+/// Couleur des actions principales : blanc, avec texte noir.
+const ACCENT: Color32 = Color32::from_rgb(245, 245, 245);
+const ON_ACCENT: Color32 = Color32::from_rgb(10, 10, 10);
+
+const CARD_W: f32 = 250.0;
+const SIDEBAR_W: f32 = 230.0;
+const SETTINGS_W: f32 = 660.0;
+const COVER_H: f32 = 132.0;
+/// Rayon des coins de toute l'interface (0 = angles droits).
+const RADIUS: u8 = 0;
+
+const REFRESH_EVERY: Duration = Duration::from_secs(60);
+
+// ---------- Messages renvoyés par les tâches de fond ----------
+
+enum Event {
+    Session(ApiResult<User>),
+    Auth(ApiResult<AuthResponse>),
+    Games(ApiResult<Vec<GameInfo>>),
+    Progress { slug: String, done: u64, total: u64 },
+    Extracting { slug: String },
+    Installed { slug: String, result: Result<InstalledGame, String> },
+    Uninstalled { slug: String, result: Result<(), String> },
+    GameExited { slug: String },
+    HubLatest(Option<HubRelease>),
+    LibraryChanged(ApiResult<()>),
+    PasswordChanged(ApiResult<()>),
+    UpdateProgress { done: u64, total: u64 },
+    UpdateDone(Result<(), String>),
+}
+
+/// Envoie des événements à l'interface et la réveille pour qu'elle se redessine.
+#[derive(Clone)]
+struct Emitter {
+    tx: Sender<Event>,
+    ctx: egui::Context,
+}
+
+impl Emitter {
+    fn emit(&self, event: Event) {
+        let _ = self.tx.send(event);
+        self.ctx.request_repaint();
+    }
+}
+
+struct Backend {
+    rt: tokio::runtime::Runtime,
+    emitter: Emitter,
+}
+
+impl Backend {
+    fn spawn(&self, task: impl Future<Output = Event> + Send + 'static) {
+        let emitter = self.emitter.clone();
+        self.rt.spawn(async move { emitter.emit(task.await) });
+    }
+}
+
+// ---------- État ----------
+
+enum Screen {
+    Restoring,
+    Auth,
+    Library,
+}
+
+#[derive(Default)]
+struct AuthForm {
+    register: bool,
+    username: String,
+    email: String,
+    password: String,
+    confirm: String,
+    server_url: String,
+    show_server: bool,
+    focused_once: bool,
+    busy: bool,
+    error: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Nav {
+    Store,
+    Library,
+    Settings,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum LibFilter {
+    All,
+    Installed,
+    Updates,
+}
+
+/// Formulaire de changement de mot de passe (page Paramètres).
+#[derive(Default)]
+struct PwForm {
+    open: bool,
+    current: String,
+    new: String,
+    confirm: String,
+    busy: bool,
+    /// (succès, message)
+    message: Option<(bool, String)>,
+}
+
+enum Op {
+    Downloading { done: u64, total: u64 },
+    Extracting,
+    Uninstalling,
+}
+
+enum UpdateState {
+    None,
+    Available(HubRelease),
+    Downloading { done: u64, total: u64 },
+}
+
+pub struct HubApp {
+    paths: Paths,
+    settings: Settings,
+    backend: Backend,
+    rx: Receiver<Event>,
+    api: Api,
+    screen: Screen,
+    form: AuthForm,
+    user: Option<User>,
+    games: Vec<GameInfo>,
+    games_loaded: bool,
+    loading_games: bool,
+    last_refresh: Instant,
+    /// Jeu dont la fiche détaillée est ouverte.
+    selected: Option<String>,
+    nav: Nav,
+    lib_filter: LibFilter,
+    pw: PwForm,
+    /// Vrai une fois la version d'Epicube Hub vérifiée auprès du serveur.
+    hub_checked: bool,
+    search: String,
+    installed: Installed,
+    ops: HashMap<String, Op>,
+    running: HashSet<String>,
+    confirm_uninstall: Option<String>,
+    /// Case « supprimer aussi mes sauvegardes » de la fenêtre de désinstallation.
+    uninstall_wipe: bool,
+    notice: Option<String>,
+    update: UpdateState,
+}
+
+impl HubApp {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        apply_theme(&cc.egui_ctx);
+
+        let paths = Paths::new();
+        let settings = Settings::load(&paths);
+        let session = Session::load(&paths);
+        let (tx, rx) = channel();
+        let backend = Backend {
+            rt: tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("runtime tokio"),
+            emitter: Emitter {
+                tx,
+                ctx: cc.egui_ctx.clone(),
+            },
+        };
+        let api = Api::new(&settings.server_url, session.token.clone());
+
+        let mut app = Self {
+            installed: Installed::load(&paths),
+            form: AuthForm {
+                server_url: settings.server_url.clone(),
+                ..Default::default()
+            },
+            screen: Screen::Auth,
+            paths,
+            settings,
+            backend,
+            rx,
+            api,
+            user: None,
+            games: Vec::new(),
+            games_loaded: false,
+            loading_games: false,
+            last_refresh: Instant::now(),
+            selected: None,
+            nav: Nav::Library,
+            lib_filter: LibFilter::All,
+            pw: PwForm::default(),
+            hub_checked: false,
+            search: String::new(),
+            ops: HashMap::new(),
+            running: HashSet::new(),
+            confirm_uninstall: None,
+            uninstall_wipe: false,
+            notice: None,
+            update: UpdateState::None,
+        };
+
+        app.check_hub_update();
+        if session.token.is_some() {
+            app.screen = Screen::Restoring;
+            let api = app.api.clone();
+            app.backend
+                .spawn(async move { Event::Session(api.me().await) });
+        }
+        app
+    }
+
+    // ---------- Actions ----------
+
+    fn check_hub_update(&self) {
+        let api = self.api.clone();
+        self.backend.spawn(async move {
+            Event::HubLatest(api.hub_latest().await.ok().flatten())
+        });
+    }
+
+    fn submit_auth(&mut self) {
+        let f = &mut self.form;
+        if f.busy {
+            return;
+        }
+        if f.register && f.password != f.confirm {
+            f.error = Some("Les deux mots de passe ne correspondent pas.".into());
+            return;
+        }
+        if f.username.trim().is_empty() || f.password.is_empty() {
+            f.error = Some("Remplissez tous les champs.".into());
+            return;
+        }
+        f.busy = true;
+        f.error = None;
+
+        // L'adresse du serveur peut avoir été modifiée sur l'écran de connexion.
+        let url = f.server_url.trim().to_string();
+        if !url.is_empty() && url != self.settings.server_url {
+            self.settings.server_url = url;
+            self.settings.save(&self.paths);
+        }
+        self.api = Api::new(&self.settings.server_url, None);
+
+        let api = self.api.clone();
+        if f.register {
+            let req = RegisterRequest {
+                username: f.username.trim().into(),
+                email: f.email.trim().into(),
+                password: f.password.clone(),
+            };
+            self.backend
+                .spawn(async move { Event::Auth(api.register(&req).await) });
+        } else {
+            let req = LoginRequest {
+                login: f.username.trim().into(),
+                password: f.password.clone(),
+            };
+            self.backend
+                .spawn(async move { Event::Auth(api.login(&req).await) });
+        }
+    }
+
+    fn logout(&mut self, message: Option<String>) {
+        Session { token: None }.save(&self.paths);
+        self.api = Api::new(&self.settings.server_url, None);
+        self.user = None;
+        self.games.clear();
+        self.games_loaded = false;
+        self.selected = None;
+        self.pw = PwForm::default();
+        self.nav = Nav::Library;
+        self.search.clear();
+        self.form.password.clear();
+        self.form.confirm.clear();
+        self.form.busy = false;
+        self.form.focused_once = false;
+        self.form.error = message;
+        self.screen = Screen::Auth;
+    }
+
+    fn refresh_games(&mut self) {
+        if self.loading_games {
+            return;
+        }
+        self.loading_games = true;
+        self.last_refresh = Instant::now();
+        let api = self.api.clone();
+        self.backend
+            .spawn(async move { Event::Games(api.games().await) });
+    }
+
+    fn install(&mut self, slug: &str, version: GameVersionInfo) {
+        if self.ops.contains_key(slug) {
+            return;
+        }
+        self.notice = None;
+        self.ops
+            .insert(slug.into(), Op::Downloading { done: 0, total: version.size_bytes as u64 });
+        // Éléments à conserver : ceux annoncés par le serveur, sinon ceux de l'installation actuelle.
+        let preserve: Vec<String> = self
+            .games
+            .iter()
+            .find(|g| g.slug == slug)
+            .map(|g| g.preserve.clone())
+            .or_else(|| self.installed.games.get(slug).map(|i| i.preserve.clone()))
+            .unwrap_or_default();
+        let (api, paths, slug) = (self.api.clone(), self.paths.clone(), slug.to_string());
+        let emitter = self.backend.emitter.clone();
+        self.backend.spawn(async move {
+            let (e1, e2, s1, s2) = (emitter.clone(), emitter, slug.clone(), slug.clone());
+            let result = installer::install_game(
+                &api,
+                &paths,
+                &slug,
+                &version,
+                &preserve,
+                move |done, total| e1.emit(Event::Progress { slug: s1.clone(), done, total }),
+                move || e2.emit(Event::Extracting { slug: s2 }),
+            )
+            .await
+            .map_err(|e| format!("{e:#}"));
+            Event::Installed { slug, result }
+        });
+    }
+
+    /// `wipe` supprime aussi les sauvegardes et réglages du jeu.
+    fn uninstall(&mut self, slug: &str, wipe: bool) {
+        self.ops.insert(slug.into(), Op::Uninstalling);
+        let preserve = self
+            .installed
+            .games
+            .get(slug)
+            .map(|i| i.preserve.clone())
+            .unwrap_or_default();
+        let (paths, slug) = (self.paths.clone(), slug.to_string());
+        let rt = self.backend.rt.handle().clone();
+        self.backend.spawn(async move {
+            let s = slug.clone();
+            let result = rt
+                .spawn_blocking(move || installer::uninstall_game(&paths, &s, &preserve, wipe))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| format!("{e:#}")));
+            Event::Uninstalled { slug, result }
+        });
+    }
+
+    fn add_to_library(&mut self, slug: &str) {
+        // Mise à jour immédiate de l'affichage ; le serveur confirme ensuite.
+        if let Some(game) = self.games.iter_mut().find(|g| g.slug == slug) {
+            game.owned = true;
+        }
+        let (api, slug) = (self.api.clone(), slug.to_string());
+        self.backend
+            .spawn(async move { Event::LibraryChanged(api.add_to_library(&slug).await) });
+    }
+
+    fn remove_from_library(&mut self, slug: &str) {
+        if let Some(game) = self.games.iter_mut().find(|g| g.slug == slug) {
+            game.owned = false;
+        }
+        let (api, slug) = (self.api.clone(), slug.to_string());
+        self.backend
+            .spawn(async move { Event::LibraryChanged(api.remove_from_library(&slug).await) });
+    }
+
+    fn submit_password(&mut self) {
+        let f = &mut self.pw;
+        if f.busy {
+            return;
+        }
+        if f.new.len() < 8 {
+            f.message = Some((false, "Le nouveau mot de passe doit faire au moins 8 caractères.".into()));
+            return;
+        }
+        if f.new != f.confirm {
+            f.message = Some((false, "Les deux mots de passe ne correspondent pas.".into()));
+            return;
+        }
+        f.busy = true;
+        f.message = None;
+        let (api, current, new) = (self.api.clone(), f.current.clone(), f.new.clone());
+        self.backend
+            .spawn(async move { Event::PasswordChanged(api.change_password(current, new).await) });
+    }
+
+    fn play(&mut self, slug: &str) {
+        let Some(game) = self.installed.games.get(slug) else {
+            return;
+        };
+        match installer::launch_game(&self.paths, slug, game) {
+            Ok(mut child) => {
+                self.notice = None;
+                self.running.insert(slug.into());
+                if self.settings.minimize_on_launch {
+                    self.backend
+                        .emitter
+                        .ctx
+                        .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                }
+                let (emitter, slug) = (self.backend.emitter.clone(), slug.to_string());
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                    emitter.emit(Event::GameExited { slug });
+                });
+            }
+            Err(e) => self.notice = Some(format!("{e:#}")),
+        }
+    }
+
+    fn start_self_update(&mut self, release: HubRelease) {
+        self.update = UpdateState::Downloading { done: 0, total: release.size_bytes as u64 };
+        let (api, paths) = (self.api.clone(), self.paths.clone());
+        let emitter = self.backend.emitter.clone();
+        self.backend.spawn(async move {
+            let result = installer::self_update(&api, &paths, &release, move |done, total| {
+                emitter.emit(Event::UpdateProgress { done, total })
+            })
+            .await
+            .map_err(|e| format!("{e:#}"));
+            Event::UpdateDone(result)
+        });
+    }
+
+    // ---------- Événements ----------
+
+    fn handle_events(&mut self) {
+        while let Ok(event) = self.rx.try_recv() {
+            match event {
+                Event::Session(Ok(user)) => {
+                    self.user = Some(user);
+                    self.screen = Screen::Library;
+                    self.refresh_games();
+                }
+                Event::Session(Err(e)) => {
+                    if e.unauthorized {
+                        self.logout(Some("Votre session a expiré, reconnectez-vous.".into()));
+                    } else {
+                        self.form.error = Some(e.message);
+                        self.screen = Screen::Auth;
+                    }
+                }
+                Event::Auth(Ok(auth)) => {
+                    Session { token: Some(auth.token.clone()) }.save(&self.paths);
+                    self.api = self.api.clone().with_token(auth.token);
+                    self.user = Some(auth.user);
+                    self.form.busy = false;
+                    self.form.password.clear();
+                    self.form.confirm.clear();
+                    self.screen = Screen::Library;
+                    self.refresh_games();
+                    // Le serveur a peut-être changé : revérifier la version d'Epicube Hub.
+                    self.check_hub_update();
+                }
+                Event::Auth(Err(e)) => {
+                    self.form.busy = false;
+                    self.form.error = Some(e.message);
+                }
+                Event::Games(result) => {
+                    self.loading_games = false;
+                    match result {
+                        Ok(games) => {
+                            self.games = games;
+                            self.games_loaded = true;
+                            if self.settings.auto_update_games {
+                                let outdated: Vec<(String, GameVersionInfo)> = self
+                                    .games
+                                    .iter()
+                                    .filter(|g| self.needs_update(g) && !self.running.contains(&g.slug))
+                                    .filter_map(|g| g.latest.clone().map(|l| (g.slug.clone(), l)))
+                                    .collect();
+                                for (slug, latest) in outdated {
+                                    self.install(&slug, latest);
+                                }
+                            }
+                        }
+                        Err(ApiFail { unauthorized: true, .. }) => {
+                            self.logout(Some("Votre session a expiré, reconnectez-vous.".into()))
+                        }
+                        Err(e) => self.notice = Some(e.message),
+                    }
+                }
+                Event::Progress { slug, done, total } => {
+                    if let Some(op @ Op::Downloading { .. }) = self.ops.get_mut(&slug) {
+                        *op = Op::Downloading { done, total };
+                    }
+                }
+                Event::Extracting { slug } => {
+                    self.ops.insert(slug, Op::Extracting);
+                }
+                Event::Installed { slug, result } => {
+                    self.ops.remove(&slug);
+                    match result {
+                        Ok(game) => {
+                            self.installed.games.insert(slug, game);
+                            self.installed.save(&self.paths);
+                        }
+                        Err(e) => self.notice = Some(format!("Installation échouée : {e}")),
+                    }
+                }
+                Event::Uninstalled { slug, result } => {
+                    self.ops.remove(&slug);
+                    match result {
+                        Ok(()) => {
+                            self.installed.games.remove(&slug);
+                            self.installed.save(&self.paths);
+                        }
+                        Err(e) => self.notice = Some(format!("Désinstallation échouée : {e}")),
+                    }
+                }
+                Event::GameExited { slug } => {
+                    self.running.remove(&slug);
+                }
+                Event::LibraryChanged(result) => {
+                    match result {
+                        Err(ApiFail { unauthorized: true, .. }) => {
+                            self.logout(Some("Votre session a expiré, reconnectez-vous.".into()));
+                            continue;
+                        }
+                        Err(e) => self.notice = Some(e.message),
+                        Ok(()) => {}
+                    }
+                    // Dans tous les cas, on se resynchronise avec le serveur.
+                    self.loading_games = false;
+                    self.refresh_games();
+                }
+                Event::PasswordChanged(result) => {
+                    self.pw.busy = false;
+                    match result {
+                        Ok(()) => {
+                            self.pw = PwForm {
+                                message: Some((true, "Mot de passe modifié.".into())),
+                                ..Default::default()
+                            };
+                        }
+                        Err(e) => self.pw.message = Some((false, e.message)),
+                    }
+                }
+                Event::HubLatest(release) => {
+                    self.hub_checked = true;
+                    if !matches!(self.update, UpdateState::Downloading { .. }) {
+                        self.update = match release {
+                            Some(r) if is_newer(&r.version) => UpdateState::Available(r),
+                            _ => UpdateState::None,
+                        };
+                    }
+                }
+                Event::UpdateProgress { done, total } => {
+                    self.update = UpdateState::Downloading { done, total };
+                }
+                Event::UpdateDone(Ok(())) => installer::restart(),
+                Event::UpdateDone(Err(e)) => {
+                    // On repropose la mise à jour au prochain contrôle.
+                    self.update = UpdateState::None;
+                    self.notice = Some(format!("Mise à jour d'Epicube Hub échouée : {e}"));
+                    self.check_hub_update();
+                }
+            }
+        }
+    }
+
+    // ---------- Interface ----------
+
+    /// Indicateur de mise à jour d'Epicube Hub : bouton, ou progression pendant le téléchargement.
+    fn update_control(&mut self, ui: &mut egui::Ui) {
+        let mut start = None;
+        match &self.update {
+            UpdateState::None => {}
+            UpdateState::Available(release) => {
+                let label = format!("Mettre à jour ({})", release.version);
+                let hint = if release.notes.is_empty() {
+                    "Installe la nouvelle version et redémarre Epicube Hub".to_string()
+                } else {
+                    release.notes.clone()
+                };
+                let width = label.chars().count() as f32 * 7.6 + 32.0;
+                let size = egui::vec2(width.min(ui.available_width()), 36.0);
+                if action_button(ui, &label, ACCENT, ON_ACCENT, size, true)
+                    .on_hover_text(hint)
+                    .clicked()
+                {
+                    start = Some(release.clone());
+                }
+            }
+            UpdateState::Downloading { done, total } => {
+                ui.add(
+                    ProgressBar::new(fraction(*done, *total))
+                        .desired_width(120.0)
+                        .desired_height(6.0)
+                        .corner_radius(CornerRadius::same(RADIUS))
+                        .fill(ACCENT),
+                );
+                ui.label(RichText::new("Mise à jour d'Epicube Hub…").small().color(MUTED));
+            }
+        }
+        if let Some(release) = start {
+            self.start_self_update(release);
+        }
+    }
+
+    fn auth_screen(&mut self, ui: &mut egui::Ui) {
+        let mut submit = false;
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(BG))
+            .show(ui, |ui| {
+                // Pied de page discret : version, réglage du serveur, mise à jour éventuelle.
+                let full = ui.max_rect();
+                let footer = egui::Rect::from_min_max(
+                    egui::pos2(full.left(), full.bottom() - 56.0),
+                    full.right_bottom(),
+                );
+                ui.scope_builder(UiBuilder::new().max_rect(footer), |ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.horizontal(|ui| {
+                            let w = if matches!(self.update, UpdateState::None) { 170.0 } else { 380.0 };
+                            ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
+                            ui.label(RichText::new(format!("v{VERSION}")).small().color(MUTED));
+                            ui.label(RichText::new("·").small().color(MUTED));
+                            let link = ui.add(
+                                Label::new(RichText::new("Réglages du serveur").small().color(MUTED))
+                                    .sense(Sense::click()),
+                            );
+                            if link.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                self.form.show_server = !self.form.show_server;
+                            }
+                            ui.add_space(8.0);
+                            self.update_control(ui);
+                        });
+                    });
+                });
+
+                let f = &mut self.form;
+                let fields = if f.register { 4.0 } else { 2.0 } + if f.show_server { 1.0 } else { 0.0 };
+                let size = egui::vec2(340.0, 250.0 + fields * 56.0);
+                let center = egui::pos2(full.center().x, full.center().y - 20.0);
+                let rect = egui::Rect::from_center_size(center, size);
+                ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 12.0);
+                    ui.vertical_centered(|ui| {
+                        logo(ui, 52.0);
+                        ui.add_space(6.0);
+                        let (title, subtitle) = if f.register {
+                            ("Créer un compte", "Quelques secondes suffisent.")
+                        } else {
+                            ("Bon retour", "Connectez-vous pour retrouver vos jeux.")
+                        };
+                        ui.label(RichText::new(title).size(26.0).strong().color(TEXT));
+                        ui.label(RichText::new(subtitle).color(MUTED));
+                    });
+                    ui.add_space(10.0);
+
+                    let mut enter = false;
+                    let mut first = true;
+                    let mut field = |ui: &mut egui::Ui, hint: &str, value: &mut String, password: bool| {
+                        let resp = ui.add(
+                            TextEdit::singleline(value)
+                                .hint_text(RichText::new(hint).color(MUTED))
+                                .password(password)
+                                .desired_width(f32::INFINITY)
+                                .margin(Margin::symmetric(14, 12)),
+                        );
+                        if first && !f.focused_once {
+                            resp.request_focus();
+                            f.focused_once = true;
+                        }
+                        first = false;
+                        enter |= resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    };
+                    if f.register {
+                        field(ui, "Nom d'utilisateur", &mut f.username, false);
+                        field(ui, "Adresse e-mail", &mut f.email, false);
+                        field(ui, "Mot de passe (8 caractères minimum)", &mut f.password, true);
+                        field(ui, "Confirmer le mot de passe", &mut f.confirm, true);
+                    } else {
+                        field(ui, "Nom d'utilisateur ou e-mail", &mut f.username, false);
+                        field(ui, "Mot de passe", &mut f.password, true);
+                    }
+                    if f.show_server {
+                        field(ui, "Adresse du serveur", &mut f.server_url, false);
+                    }
+
+                    if let Some(err) = &f.error {
+                        ui.label(RichText::new(err).color(TEXT));
+                    }
+
+                    ui.add_space(4.0);
+                    let label = match (f.busy, f.register) {
+                        (true, _) => "Un instant…",
+                        (false, true) => "Créer mon compte",
+                        (false, false) => "Se connecter",
+                    };
+                    let size = egui::vec2(ui.available_width(), 46.0);
+                    if action_button(ui, label, ACCENT, ON_ACCENT, size, !f.busy).clicked() || enter {
+                        submit = true;
+                    }
+
+                    ui.add_space(4.0);
+                    ui.vertical_centered(|ui| {
+                        let (question, action) = if f.register {
+                            ("Déjà inscrit ?", "Se connecter")
+                        } else {
+                            ("Pas encore de compte ?", "Créer un compte")
+                        };
+                        ui.horizontal(|ui| {
+                            let w = (question.chars().count() + action.chars().count()) as f32 * 7.4 + 8.0;
+                            ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
+                            ui.label(RichText::new(question).color(MUTED));
+                            if ui.link(action).clicked() {
+                                f.register = !f.register;
+                                f.error = None;
+                                f.focused_once = false;
+                            }
+                        });
+                    });
+                });
+            });
+        if submit {
+            self.submit_auth();
+        }
+    }
+
+    fn needs_update(&self, game: &GameInfo) -> bool {
+        matches!(
+            (self.installed.games.get(&game.slug), &game.latest),
+            (Some(i), Some(l)) if i.version != l.version
+        )
+    }
+
+    /// Un jeu fait partie de la bibliothèque s'il a été obtenu, ou s'il est déjà installé ici.
+    fn in_library(&self, game: &GameInfo) -> bool {
+        game.owned || self.installed.games.contains_key(&game.slug)
+    }
+
+    /// Barre latérale : navigation, lancement rapide, paramètres, version d'Epicube Hub.
+    fn sidebar(&mut self, ui: &mut egui::Ui, games: &[GameInfo]) {
+        egui::Panel::left("sidebar")
+            .exact_size(SIDEBAR_W)
+            .resizable(false)
+            .frame(Frame::new().fill(SURFACE).inner_margin(Margin::symmetric(0, 20)))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 2.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(20.0);
+                    logo(ui, 30.0);
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Epicube Hub").size(16.0).strong().color(TEXT));
+                });
+                ui.add_space(24.0);
+
+                let owned = games.iter().filter(|g| self.in_library(g)).count();
+                let updates = games.iter().filter(|g| self.needs_update(g)).count();
+                if side_item(ui, "Boutique", None, self.nav == Nav::Store, 42.0).clicked() {
+                    self.nav = Nav::Store;
+                }
+                let badge = match (owned, updates) {
+                    (0, _) => None,
+                    (n, 0) => Some(n.to_string()),
+                    (_, u) => Some(format!("{u} à mettre à jour")),
+                };
+                if side_item(ui, "Bibliothèque", badge.as_deref(), self.nav == Nav::Library, 42.0).clicked() {
+                    self.nav = Nav::Library;
+                }
+
+                let quick: Vec<&GameInfo> = games
+                    .iter()
+                    .filter(|g| self.installed.games.contains_key(&g.slug))
+                    .collect();
+                if !quick.is_empty() {
+                    ui.add_space(24.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(20.0);
+                        ui.label(RichText::new("LANCEMENT RAPIDE").small().color(MUTED));
+                    });
+                    ui.add_space(6.0);
+                    for game in quick {
+                        let running = self.running.contains(&game.slug);
+                        let hint = if running { "En cours d'exécution" } else { "Lancer le jeu" };
+                        let badge = running.then_some("en cours");
+                        let resp = side_item(ui, &game.name, badge, false, 36.0).on_hover_text(hint);
+                        if resp.clicked() && !running && !self.ops.contains_key(&game.slug) {
+                            self.play(&game.slug);
+                        }
+                    }
+                }
+
+                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                    Frame::new()
+                        .inner_margin(Margin { left: 20, right: 20, top: 0, bottom: 0 })
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(8.0, 10.0);
+                            ui.label(RichText::new(format!("Version {VERSION}")).small().color(MUTED));
+                            self.update_control(ui);
+                        });
+                    ui.add_space(10.0);
+                    if side_item(ui, "Paramètres", None, self.nav == Nav::Settings, 42.0).clicked() {
+                        self.nav = Nav::Settings;
+                    }
+                });
+            });
+    }
+
+    fn library_screen(&mut self, ui: &mut egui::Ui) {
+        let mut logout = false;
+        let mut refresh = false;
+        let games = self.games.clone();
+
+        self.sidebar(ui, &games);
+
+        // Barre du haut : recherche à gauche, profil à droite.
+        egui::Panel::top("top_bar")
+            .frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(32, 18)))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if self.nav != Nav::Settings {
+                        ui.add(
+                            TextEdit::singleline(&mut self.search)
+                                .hint_text(RichText::new("Rechercher un jeu").color(MUTED))
+                                .desired_width(280.0)
+                                .margin(Margin::symmetric(14, 10)),
+                        );
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.set_min_height(38.0);
+                        let name = self.user.as_ref().map(|u| u.username.clone()).unwrap_or_default();
+                        ui.scope(|ui| {
+                            ui.spacing_mut().button_padding = egui::vec2(12.0, 9.0);
+                            ui.menu_button(RichText::new(&name).color(TEXT), |ui| {
+                                ui.set_min_width(200.0);
+                                if let Some(user) = &self.user {
+                                    ui.label(RichText::new(&user.email).small().color(MUTED));
+                                    ui.separator();
+                                }
+                                if ui.button("Paramètres").clicked() {
+                                    self.nav = Nav::Settings;
+                                    ui.close();
+                                }
+                                if ui.button("Actualiser").clicked() {
+                                    refresh = true;
+                                    ui.close();
+                                }
+                                if ui.button("Se déconnecter").clicked() {
+                                    logout = true;
+                                    ui.close();
+                                }
+                            });
+                        });
+                        // Avatar : initiale du nom d'utilisateur.
+                        let (rect, _) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), Sense::hover());
+                        ui.painter().circle_filled(rect.center(), 18.0, ACCENT);
+                        let initial: String = name.chars().take(1).flat_map(|c| c.to_uppercase()).collect();
+                        ui.painter().text(
+                            rect.center(),
+                            Align2::CENTER_CENTER,
+                            initial,
+                            egui::FontId::proportional(17.0),
+                            ON_ACCENT,
+                        );
+                        if self.loading_games {
+                            ui.add_space(8.0);
+                            ui.spinner();
+                        }
+                    });
+                });
+            });
+
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(BG).inner_margin(Margin { left: 32, right: 12, top: 8, bottom: 0 }))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    match self.nav {
+                        Nav::Store => self.store_page(ui, &games),
+                        Nav::Library => self.library_page(ui, &games),
+                        Nav::Settings => self.settings_page(ui, &mut logout),
+                    }
+                    ui.add_space(32.0);
+                });
+            });
+
+        let ctx = ui.ctx().clone();
+        self.details_modal(&ctx, &games);
+        self.uninstall_modal(&ctx, &games);
+        self.toast(&ctx);
+
+        if logout {
+            self.logout(None);
+        } else if refresh {
+            self.refresh_games();
+            self.check_hub_update();
+        }
+    }
+
+    fn matches_search(&self, game: &GameInfo) -> bool {
+        let query = self.search.trim().to_lowercase();
+        query.is_empty() || game.name.to_lowercase().contains(&query)
+    }
+
+    /// Boutique : tous les jeux publiés, à ajouter à sa bibliothèque.
+    fn store_page(&mut self, ui: &mut egui::Ui, games: &[GameInfo]) {
+        let shown: Vec<&GameInfo> = games.iter().filter(|g| self.matches_search(g)).collect();
+        page_title(ui, "Boutique", shown.len());
+        if shown.is_empty() {
+            let text = if !self.games_loaded {
+                "Chargement…"
+            } else if games.is_empty() {
+                "Aucun jeu pour le moment. Ils apparaîtront ici dès leur publication."
+            } else {
+                "Aucun jeu ne correspond à cette recherche."
+            };
+            empty_state(ui, text);
+            return;
+        }
+        ui.with_layout(Layout::left_to_right(Align::Min).with_main_wrap(true), |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(20.0, 20.0);
+            for game in shown {
+                self.store_card(ui, game);
+            }
+        });
+    }
+
+    fn store_card(&mut self, ui: &mut egui::Ui, game: &GameInfo) {
+        let slug = game.slug.as_str();
+        let owned = self.in_library(game);
+        let inner_w = CARD_W - 32.0;
+        ui.allocate_ui_with_layout(
+            egui::vec2(CARD_W, COVER_H + 124.0),
+            Layout::top_down(Align::Min),
+            |ui| {
+                Frame::new().fill(SURFACE).show(ui, |ui| {
+                    ui.set_width(CARD_W);
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    let (rect, cover) =
+                        ui.allocate_exact_size(egui::vec2(CARD_W, COVER_H), Sense::click());
+                    paint_cover(ui, rect, game, cover.hovered());
+                    if cover
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text("Voir la fiche du jeu")
+                        .clicked()
+                    {
+                        self.selected = Some(slug.to_string());
+                    }
+                    Frame::new().inner_margin(Margin::same(16)).show(ui, |ui| {
+                        ui.set_width(inner_w);
+                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+                        ui.add(
+                            Label::new(RichText::new(&game.name).size(17.0).strong().color(TEXT))
+                                .truncate(),
+                        );
+                        let blurb = if game.description.is_empty() {
+                            "Gratuit"
+                        } else {
+                            game.description.as_str()
+                        };
+                        ui.add(Label::new(RichText::new(blurb).small().color(MUTED)).truncate());
+                        ui.add_space(10.0);
+                        let size = egui::vec2(inner_w, 40.0);
+                        if owned {
+                            if action_button(ui, "Dans la bibliothèque", RAISED, TEXT, size, true).clicked() {
+                                self.nav = Nav::Library;
+                                self.lib_filter = LibFilter::All;
+                            }
+                        } else if action_button(ui, "Obtenir", ACCENT, ON_ACCENT, size, true).clicked() {
+                            self.add_to_library(slug);
+                        }
+                    });
+                });
+            },
+        );
+    }
+
+    /// Bibliothèque : les jeux obtenus, avec leurs actions d'installation et de lancement.
+    fn library_page(&mut self, ui: &mut egui::Ui, games: &[GameInfo]) {
+        let library: Vec<&GameInfo> = games.iter().filter(|g| self.in_library(g)).collect();
+        let updates = library.iter().filter(|g| self.needs_update(g)).count();
+        let shown: Vec<&GameInfo> = library
+            .iter()
+            .copied()
+            .filter(|g| match self.lib_filter {
+                LibFilter::All => true,
+                LibFilter::Installed => self.installed.games.contains_key(&g.slug),
+                LibFilter::Updates => self.needs_update(g),
+            })
+            .filter(|g| self.matches_search(g))
+            .collect();
+
+        page_title(ui, "Bibliothèque", shown.len());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 24.0;
+            let updates_label = match updates {
+                0 => "Mises à jour".to_string(),
+                n => format!("Mises à jour ({n})"),
+            };
+            for (filter, label) in [
+                (LibFilter::All, "Tous"),
+                (LibFilter::Installed, "Installés"),
+                (LibFilter::Updates, updates_label.as_str()),
+            ] {
+                if tab(ui, label, self.lib_filter == filter).clicked() {
+                    self.lib_filter = filter;
+                }
+            }
+        });
+        ui.add_space(22.0);
+
+        if shown.is_empty() {
+            if !self.games_loaded {
+                empty_state(ui, "Chargement…");
+            } else if library.is_empty() {
+                empty_state(ui, "Votre bibliothèque est vide. Ajoutez des jeux depuis la boutique.");
+                ui.add_space(12.0);
+                if action_button(ui, "Parcourir la boutique", ACCENT, ON_ACCENT, egui::vec2(220.0, 42.0), true)
+                    .clicked()
+                {
+                    self.nav = Nav::Store;
+                }
+            } else if !self.search.trim().is_empty() {
+                empty_state(ui, "Aucun jeu ne correspond à cette recherche.");
+            } else {
+                empty_state(ui, match self.lib_filter {
+                    LibFilter::Updates => "Tous vos jeux sont à jour.",
+                    _ => "Aucun jeu installé pour le moment.",
+                });
+            }
+            return;
+        }
+        ui.with_layout(Layout::left_to_right(Align::Min).with_main_wrap(true), |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(20.0, 20.0);
+            for game in shown {
+                self.game_card(ui, game);
+            }
+        });
+    }
+
+    fn settings_page(&mut self, ui: &mut egui::Ui, logout: &mut bool) {
+        ui.set_max_width(SETTINGS_W);
+        ui.label(RichText::new("Paramètres").size(28.0).strong().color(TEXT));
+        ui.add_space(8.0);
+
+        // ----- Compte -----
+        section(ui, "COMPTE");
+        let (username, email) = self
+            .user
+            .as_ref()
+            .map(|u| (u.username.clone(), u.email.clone()))
+            .unwrap_or_default();
+        setting_row(ui, "Nom d'utilisateur", None, |ui| {
+            ui.label(RichText::new(&username).color(MUTED));
+        });
+        setting_row(ui, "Adresse e-mail", None, |ui| {
+            ui.label(RichText::new(&email).color(MUTED));
+        });
+        let mut toggle_pw = false;
+        let pw_open = self.pw.open;
+        setting_row(ui, "Mot de passe", Some("Au moins 8 caractères."), |ui| {
+            let label = if pw_open { "Annuler" } else { "Modifier" };
+            toggle_pw = action_button(ui, label, RAISED, TEXT, egui::vec2(120.0, 36.0), true).clicked();
+        });
+        if toggle_pw {
+            self.pw = PwForm {
+                open: !pw_open,
+                ..Default::default()
+            };
+        }
+        if self.pw.open {
+            let mut submit = false;
+            Frame::new()
+                .fill(SURFACE)
+                .inner_margin(Margin::symmetric(18, 16))
+                .show(ui, |ui| {
+                    ui.set_width(SETTINGS_W - 36.0);
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 10.0);
+                    let f = &mut self.pw;
+                    let mut enter = false;
+                    for (hint, value) in [
+                        ("Mot de passe actuel", &mut f.current),
+                        ("Nouveau mot de passe", &mut f.new),
+                        ("Confirmer le nouveau mot de passe", &mut f.confirm),
+                    ] {
+                        let resp = ui.add(
+                            TextEdit::singleline(value)
+                                .hint_text(RichText::new(hint).color(MUTED))
+                                .password(true)
+                                .desired_width(340.0)
+                                .margin(Margin::symmetric(14, 10)),
+                        );
+                        enter |= resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    }
+                    let label = if f.busy { "Un instant…" } else { "Enregistrer" };
+                    let clicked =
+                        action_button(ui, label, ACCENT, ON_ACCENT, egui::vec2(160.0, 38.0), !f.busy).clicked();
+                    submit = clicked || enter;
+                });
+            ui.add_space(2.0);
+            if submit {
+                self.submit_password();
+            }
+        }
+        if let Some((ok, message)) = &self.pw.message {
+            ui.add_space(4.0);
+            ui.label(RichText::new(message).color(if *ok { TEXT } else { MUTED }));
+            ui.add_space(4.0);
+        }
+        setting_row(ui, "Session", Some("Vos jeux installés restent sur cet ordinateur."), |ui| {
+            if action_button(ui, "Se déconnecter", RAISED, TEXT, egui::vec2(150.0, 36.0), true).clicked() {
+                *logout = true;
+            }
+        });
+
+        // ----- Jeux -----
+        section(ui, "JEUX");
+        let mut changed = false;
+        setting_row(
+            ui,
+            "Mises à jour automatiques",
+            Some("Installe les nouvelles versions des jeux dès qu'elles sont détectées."),
+            |ui| changed |= toggle(ui, &mut self.settings.auto_update_games).changed(),
+        );
+        setting_row(
+            ui,
+            "Réduire au lancement d'un jeu",
+            Some("Réduit la fenêtre d'Epicube Hub quand un jeu démarre."),
+            |ui| changed |= toggle(ui, &mut self.settings.minimize_on_launch).changed(),
+        );
+        if changed {
+            self.settings.save(&self.paths);
+        }
+        let games_dir = self.paths.games_dir();
+        let dir_text = games_dir.display().to_string();
+        setting_row(ui, "Dossier d'installation", Some(&dir_text), |ui| {
+            if action_button(ui, "Ouvrir", RAISED, TEXT, egui::vec2(120.0, 36.0), true).clicked() {
+                open_folder(&games_dir);
+            }
+        });
+
+        // ----- Hub -----
+        section(ui, "APPLICATION");
+        let status = match (&self.update, self.hub_checked) {
+            (UpdateState::Available(r), _) => format!("Version {VERSION} · la {} est disponible", r.version),
+            (UpdateState::Downloading { .. }, _) => format!("Version {VERSION} · mise à jour en cours"),
+            (UpdateState::None, true) => format!("Version {VERSION} · à jour"),
+            (UpdateState::None, false) => format!("Version {VERSION}"),
+        };
+        let mut check = false;
+        let up_to_date = matches!(self.update, UpdateState::None);
+        setting_row(ui, "Epicube Hub", Some(&status), |ui| {
+            if up_to_date {
+                check = action_button(ui, "Vérifier", RAISED, TEXT, egui::vec2(120.0, 36.0), true).clicked();
+            } else {
+                self.update_control(ui);
+            }
+        });
+        if check {
+            self.hub_checked = false;
+            self.check_hub_update();
+        }
+        let server = self.settings.server_url.clone();
+        setting_row(ui, "Serveur", Some("Modifiable depuis l'écran de connexion."), |ui| {
+            ui.label(RichText::new(&server).color(MUTED));
+        });
+    }
+
+    /// Couleur et libellé d'état d'un jeu.
+    fn status(&self, game: &GameInfo) -> (Color32, String) {
+        let installed = self.installed.games.get(&game.slug);
+        if self.running.contains(&game.slug) {
+            return (TEXT, "En cours d'exécution".into());
+        }
+        match (self.ops.get(&game.slug), installed, &game.latest) {
+            (Some(Op::Downloading { done, total }), _, _) => {
+                (ACCENT, format!("Téléchargement · {} / {}", bytes(*done), bytes(*total)))
+            }
+            (Some(Op::Extracting), _, _) => (ACCENT, "Installation…".into()),
+            (Some(Op::Uninstalling), _, _) => (MUTED, "Désinstallation…".into()),
+            (None, Some(i), Some(l)) if i.version != l.version => {
+                (TEXT, format!("Mise à jour · v{}", l.version))
+            }
+            (None, Some(i), _) => (TEXT, format!("Installé · v{}", i.version)),
+            (None, None, Some(l)) => (MUTED, format!("Non installé · {}", bytes(l.size_bytes as u64))),
+            (None, None, None) => (MUTED, "Bientôt disponible".into()),
+        }
+    }
+
+    fn game_card(&mut self, ui: &mut egui::Ui, game: &GameInfo) {
+        let slug = game.slug.as_str();
+        let installed = self.installed.games.contains_key(slug);
+        let running = self.running.contains(slug);
+        let (color, status) = self.status(game);
+        let inner_w = CARD_W - 32.0;
+
+        ui.allocate_ui_with_layout(
+            egui::vec2(CARD_W, COVER_H + 124.0),
+            Layout::top_down(Align::Min),
+            |ui| {
+                Frame::new()
+                    .fill(SURFACE)
+                    .corner_radius(CornerRadius::same(RADIUS))
+                    .show(ui, |ui| {
+                        ui.set_width(CARD_W);
+                        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+
+                        // Jaquette cliquable : ouvre la fiche du jeu.
+                        let (rect, cover) =
+                            ui.allocate_exact_size(egui::vec2(CARD_W, COVER_H), Sense::click());
+                        paint_cover(ui, rect, game, cover.hovered());
+                        if cover
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text("Voir la fiche du jeu")
+                            .clicked()
+                        {
+                            self.selected = Some(slug.to_string());
+                        }
+
+                        Frame::new().inner_margin(Margin::same(16)).show(ui, |ui| {
+                            ui.set_width(inner_w);
+                            ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+                            ui.add(
+                                Label::new(RichText::new(&game.name).size(17.0).strong().color(TEXT))
+                                    .truncate(),
+                            );
+                            ui.horizontal(|ui| {
+                                let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 14.0), Sense::hover());
+                                ui.painter().rect_filled(
+                                    egui::Rect::from_center_size(dot.center(), egui::vec2(6.0, 6.0)),
+                                    CornerRadius::ZERO,
+                                    color,
+                                );
+                                ui.add(Label::new(RichText::new(status).small().color(MUTED)).truncate());
+                            });
+                            ui.add_space(10.0);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(inner_w, 40.0),
+                                Layout::right_to_left(Align::Center),
+                                |ui| self.card_action(ui, game, installed, running),
+                            );
+                        });
+                    });
+            },
+        );
+    }
+
+    /// Zone d'action d'une carte : un seul bouton principal, ou la progression en cours.
+    fn card_action(&mut self, ui: &mut egui::Ui, game: &GameInfo, installed: bool, running: bool) {
+        let slug = game.slug.as_str();
+        match self.ops.get(slug) {
+            Some(Op::Downloading { done, total }) => {
+                ui.add(
+                    ProgressBar::new(fraction(*done, *total))
+                        .desired_width(ui.available_width())
+                        .desired_height(6.0)
+                        .corner_radius(CornerRadius::same(RADIUS))
+                        .fill(ACCENT),
+                );
+                return;
+            }
+            Some(Op::Extracting) | Some(Op::Uninstalling) => {
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.spinner();
+                    ui.label(RichText::new("Un instant…").color(MUTED));
+                });
+                return;
+            }
+            None => {}
+        }
+
+        let needs_update = self.needs_update(game);
+
+        // Menu secondaire (à droite) : actions rares, hors du chemin principal.
+        if !running {
+            ui.scope(|ui| {
+                ui.spacing_mut().button_padding = egui::vec2(12.0, 11.0);
+                ui.menu_button(RichText::new("•••").color(MUTED), |ui| {
+                    ui.set_min_width(190.0);
+                    if needs_update && ui.button("Jouer sans mettre à jour").clicked() {
+                        self.play(slug);
+                        ui.close();
+                    }
+                    if ui.button("Voir la fiche").clicked() {
+                        self.selected = Some(slug.to_string());
+                        ui.close();
+                    }
+                    if installed {
+                        if ui.button("Désinstaller").clicked() {
+                            self.confirm_uninstall = Some(slug.to_string());
+                            self.uninstall_wipe = false;
+                            ui.close();
+                        }
+                    } else if ui.button("Retirer de la bibliothèque").clicked() {
+                        self.remove_from_library(slug);
+                        ui.close();
+                    }
+                });
+            });
+        }
+
+        let size = egui::vec2(ui.available_width(), 40.0);
+        match (installed, &game.latest) {
+            (true, _) if running => {
+                action_button(ui, "En cours…", RAISED, MUTED, size, false);
+            }
+            (true, Some(latest)) if needs_update => {
+                if action_button(ui, "Mettre à jour", ACCENT, ON_ACCENT, size, true).clicked() {
+                    self.install(slug, latest.clone());
+                }
+            }
+            (true, _) => {
+                if action_button(ui, "Jouer", ACCENT, ON_ACCENT, size, true).clicked() {
+                    self.play(slug);
+                }
+            }
+            (false, Some(latest)) => {
+                if action_button(ui, "Installer", RAISED, TEXT, size, true).clicked() {
+                    self.install(slug, latest.clone());
+                }
+            }
+            (false, None) => {
+                action_button(ui, "Indisponible", RAISED, MUTED, size, false);
+            }
+        }
+    }
+
+    fn details_modal(&mut self, ctx: &egui::Context, games: &[GameInfo]) {
+        let Some(game) = self
+            .selected
+            .as_ref()
+            .and_then(|s| games.iter().find(|g| &g.slug == s))
+        else {
+            self.selected = None;
+            return;
+        };
+        let (color, status) = self.status(game);
+        let in_library = self.in_library(game);
+        let slug = game.slug.clone();
+        let (mut close, mut obtain) = (false, false);
+        let modal = egui::Modal::new(egui::Id::unique("game_details"))
+            .frame(modal_frame())
+            .show(ctx, |ui| {
+                ui.set_width(440.0);
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                ui.label(RichText::new(&game.name).size(24.0).strong().color(TEXT));
+                ui.label(RichText::new(status).small().color(color));
+                if !game.description.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(&game.description).color(TEXT));
+                }
+                if let Some(latest) = &game.latest {
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "VERSION {} · {}",
+                            latest.version,
+                            latest.published_at.format("%d/%m/%Y")
+                        ))
+                        .small()
+                        .color(MUTED),
+                    );
+                    if !latest.changelog.is_empty() {
+                        ui.label(RichText::new(&latest.changelog).color(TEXT));
+                    }
+                }
+                ui.add_space(14.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if action_button(ui, "Fermer", RAISED, TEXT, egui::vec2(110.0, 38.0), true).clicked() {
+                        close = true;
+                    }
+                    if !in_library
+                        && action_button(ui, "Obtenir", ACCENT, ON_ACCENT, egui::vec2(130.0, 38.0), true).clicked()
+                    {
+                        obtain = true;
+                    }
+                });
+            });
+        if obtain {
+            self.add_to_library(&slug);
+        }
+        if close || modal.should_close() {
+            self.selected = None;
+        }
+    }
+
+    fn uninstall_modal(&mut self, ctx: &egui::Context, games: &[GameInfo]) {
+        let Some(slug) = self.confirm_uninstall.clone() else {
+            return;
+        };
+        let name = games
+            .iter()
+            .find(|g| g.slug == slug)
+            .map(|g| g.name.clone())
+            .unwrap_or_else(|| slug.clone());
+        let has_saves = self
+            .installed
+            .games
+            .get(&slug)
+            .is_some_and(|i| !i.preserve.is_empty());
+        let (mut cancel, mut confirm) = (false, false);
+        let modal = egui::Modal::new(egui::Id::unique("confirm_uninstall"))
+            .frame(modal_frame())
+            .show(ctx, |ui| {
+                ui.set_width(380.0);
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                ui.label(RichText::new(format!("Désinstaller {name} ?")).size(20.0).strong().color(TEXT));
+                ui.label(
+                    RichText::new("Les fichiers du jeu seront supprimés de cet ordinateur. Vous pourrez le réinstaller à tout moment.")
+                        .color(MUTED),
+                );
+                if has_saves {
+                    ui.add_space(6.0);
+                    ui.checkbox(
+                        &mut self.uninstall_wipe,
+                        RichText::new("Supprimer aussi mes sauvegardes et réglages").color(TEXT),
+                    );
+                    let note = if self.uninstall_wipe {
+                        "Vos mondes et réglages seront définitivement effacés."
+                    } else {
+                        "Vos sauvegardes et réglages sont conservés pour une prochaine installation."
+                    };
+                    ui.label(RichText::new(note).small().color(MUTED));
+                }
+                ui.add_space(14.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let size = egui::vec2(130.0, 38.0);
+                    confirm = action_button(ui, "Désinstaller", ACCENT, ON_ACCENT, size, true).clicked();
+                    cancel = action_button(ui, "Annuler", RAISED, TEXT, size, true).clicked();
+                });
+            });
+        if confirm {
+            self.confirm_uninstall = None;
+            self.uninstall(&slug, self.uninstall_wipe);
+        } else if cancel || modal.should_close() {
+            self.confirm_uninstall = None;
+        }
+    }
+
+    /// Message d'erreur discret, en bas de la fenêtre.
+    fn toast(&mut self, ctx: &egui::Context) {
+        let Some(notice) = self.notice.clone() else {
+            return;
+        };
+        egui::Area::new(egui::Id::unique("toast"))
+            .anchor(Align2::CENTER_BOTTOM, [0.0, -24.0])
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(RAISED)
+                    .stroke(Stroke::new(1.0, BORDER))
+                    .corner_radius(CornerRadius::same(RADIUS))
+                    .inner_margin(Margin::symmetric(16, 10))
+                    .show(ui, |ui| {
+                        ui.set_max_width(520.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(notice).color(TEXT));
+                            ui.add_space(8.0);
+                            if ui.link("Fermer").clicked() {
+                                self.notice = None;
+                            }
+                        });
+                    });
+            });
+    }
+}
+
+impl eframe::App for HubApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.handle_events();
+        // Actualisation périodique : c'est ce qui fait apparaître les mises à jour.
+        if matches!(self.screen, Screen::Library) {
+            if self.last_refresh.elapsed() >= REFRESH_EVERY {
+                self.refresh_games();
+                self.check_hub_update();
+            }
+            ctx.request_repaint_after(REFRESH_EVERY);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        match self.screen {
+            Screen::Restoring => {
+                egui::CentralPanel::default()
+                    .frame(Frame::new().fill(BG))
+                    .show(ui, |ui| {
+                        ui.centered_and_justified(|ui| ui.spinner());
+                    });
+            }
+            Screen::Auth => self.auth_screen(ui),
+            Screen::Library => self.library_screen(ui),
+        }
+    }
+}
+
+// ---------- Composants ----------
+
+/// Bouton plein aux coins arrondis, avec un léger éclaircissement au survol.
+fn action_button(
+    ui: &mut egui::Ui,
+    text: &str,
+    fill: Color32,
+    text_color: Color32,
+    size: egui::Vec2,
+    enabled: bool,
+) -> egui::Response {
+    let button = Button::new(RichText::new(text).size(15.0).strong().color(text_color))
+        .fill(fill)
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(RADIUS));
+    let resp = ui
+        .add_enabled_ui(enabled, |ui| ui.add_sized(size, button))
+        .inner;
+    if enabled && resp.hovered() {
+        ui.painter()
+            .rect_filled(resp.rect, CornerRadius::same(RADIUS), if fill == ACCENT { Color32::from_black_alpha(28) } else { Color32::from_white_alpha(16) });
+    }
+    if enabled {
+        resp.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
+fn page_title(ui: &mut egui::Ui, title: &str, count: usize) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(title).size(28.0).strong().color(TEXT));
+        let count = match count {
+            0 => String::new(),
+            1 => "1 jeu".to_string(),
+            n => format!("{n} jeux"),
+        };
+        ui.add_space(4.0);
+        ui.label(RichText::new(count).color(MUTED));
+    });
+    ui.add_space(14.0);
+}
+
+fn empty_state(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(16.0);
+    ui.label(RichText::new(text).size(16.0).color(MUTED));
+}
+
+/// Onglet : texte souligné quand il est actif.
+fn tab(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
+    let color = if selected { TEXT } else { MUTED };
+    let resp = ui.add(
+        Label::new(RichText::new(label).size(15.0).color(color))
+            .selectable(false)
+            .sense(Sense::click()),
+    );
+    if selected {
+        let r = resp.rect;
+        let line = egui::Rect::from_min_max(
+            egui::pos2(r.left(), r.bottom() + 5.0),
+            egui::pos2(r.right(), r.bottom() + 7.0),
+        );
+        ui.painter().rect_filled(line, CornerRadius::ZERO, ACCENT);
+    }
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Titre de section de la page Paramètres.
+fn section(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(18.0);
+    ui.label(RichText::new(title).small().color(MUTED));
+    ui.add_space(4.0);
+}
+
+/// Ligne de réglage : intitulé (et description) à gauche, contrôle à droite.
+fn setting_row(ui: &mut egui::Ui, title: &str, desc: Option<&str>, right: impl FnOnce(&mut egui::Ui)) {
+    Frame::new()
+        .fill(SURFACE)
+        .inner_margin(Margin::symmetric(18, 14))
+        .show(ui, |ui| {
+            ui.set_width(SETTINGS_W - 36.0);
+            ui.horizontal(|ui| {
+                ui.set_min_height(36.0);
+                ui.vertical(|ui| {
+                    ui.set_max_width(SETTINGS_W - 230.0);
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    if desc.is_none() {
+                        ui.add_space(8.0);
+                    }
+                    ui.label(RichText::new(title).color(TEXT));
+                    if let Some(desc) = desc {
+                        ui.label(RichText::new(desc).small().color(MUTED));
+                    }
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), right);
+            });
+        });
+    ui.add_space(2.0);
+}
+
+/// Interrupteur carré.
+fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+    let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(46.0, 24.0), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::ZERO, if *on { ACCENT } else { RAISED });
+    let x = if *on { rect.right() - 21.0 } else { rect.left() + 3.0 };
+    let knob = egui::Rect::from_min_size(egui::pos2(x, rect.top() + 3.0), egui::vec2(18.0, 18.0));
+    painter.rect_filled(knob, CornerRadius::ZERO, if *on { ON_ACCENT } else { MUTED });
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+fn open_folder(path: &std::path::Path) {
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(target_os = "windows") {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new(program).arg(path).spawn();
+}
+
+/// Ligne cliquable de la barre latérale, avec repère blanc quand elle est sélectionnée.
+fn side_item(ui: &mut egui::Ui, label: &str, badge: Option<&str>, selected: bool, height: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(SIDEBAR_W, height), Sense::click());
+    let painter = ui.painter();
+    if selected || resp.hovered() {
+        painter.rect_filled(rect, CornerRadius::ZERO, RAISED);
+    }
+    if selected {
+        let bar = egui::Rect::from_min_size(rect.min, egui::vec2(3.0, height));
+        painter.rect_filled(bar, CornerRadius::ZERO, ACCENT);
+    }
+    let color = if selected || resp.hovered() { TEXT } else { MUTED };
+    let reserved = if badge.is_some() { 80.0 } else { 40.0 };
+    let galley = painter.layout_no_wrap(label.to_string(), egui::FontId::proportional(15.0), color);
+    let clip = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - reserved + 20.0, rect.bottom()));
+    painter.with_clip_rect(clip).galley(
+        egui::pos2(rect.left() + 20.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
+    if let Some(badge) = badge {
+        painter.text(
+            egui::pos2(rect.right() - 20.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            badge,
+            egui::FontId::proportional(12.5),
+            MUTED,
+        );
+    }
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Logo : carré arrondi avec un triangle « lecture ».
+fn logo(ui: &mut egui::Ui, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(RADIUS), ACCENT);
+    let (c, r) = (rect.center(), size * 0.2);
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(c.x - r * 0.75, c.y - r),
+            egui::pos2(c.x + r, c.y),
+            egui::pos2(c.x - r * 0.75, c.y + r),
+        ],
+        ON_ACCENT,
+        Stroke::NONE,
+    ));
+}
+
+/// Jaquette générée : une couleur propre à chaque jeu et ses initiales.
+fn paint_cover(ui: &egui::Ui, rect: egui::Rect, game: &GameInfo, hovered: bool) {
+    let hash = game
+        .slug
+        .bytes()
+        .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
+    // Nuance de gris propre à chaque jeu.
+    let shade = 30 + (hash % 5) as u8 * 7;
+    let base = Color32::from_gray(shade);
+    let top = CornerRadius { nw: RADIUS, ne: RADIUS, sw: 0, se: 0 };
+
+    ui.painter().rect_filled(rect, top, base);
+
+    let initials: String = game
+        .name
+        .split_whitespace()
+        .filter_map(|w| w.chars().next())
+        .take(2)
+        .flat_map(|c| c.to_uppercase())
+        .collect();
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        initials,
+        egui::FontId::proportional(44.0),
+        Color32::from_white_alpha(235),
+    );
+    if hovered {
+        ui.painter().rect_filled(rect, top, Color32::from_white_alpha(14));
+    }
+}
+
+fn modal_frame() -> Frame {
+    Frame::new()
+        .fill(SURFACE)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(CornerRadius::same(RADIUS))
+        .inner_margin(Margin::same(28))
+}
+
+// ---------- Aides ----------
+
+fn is_newer(version: &str) -> bool {
+    match (semver::Version::parse(version), semver::Version::parse(VERSION)) {
+        (Ok(remote), Ok(current)) => remote > current,
+        _ => false,
+    }
+}
+
+fn fraction(done: u64, total: u64) -> f32 {
+    if total == 0 {
+        0.0
+    } else {
+        (done as f32 / total as f32).clamp(0.0, 1.0)
+    }
+}
+
+fn bytes(n: u64) -> String {
+    const UNITS: [&str; 4] = ["o", "Ko", "Mo", "Go"];
+    let mut value = n as f64;
+    let mut unit = 0;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{n} o")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+fn apply_theme(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.all_styles_mut(|style| {
+        for (text_style, font) in style.text_styles.iter_mut() {
+            font.size = match text_style {
+                egui::TextStyle::Small => 12.5,
+                egui::TextStyle::Body | egui::TextStyle::Button => 15.0,
+                egui::TextStyle::Heading => 24.0,
+                _ => font.size,
+            };
+        }
+        style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+        style.spacing.button_padding = egui::vec2(12.0, 7.0);
+        style.spacing.menu_margin = Margin::same(8);
+
+        let v = &mut style.visuals;
+        v.panel_fill = BG;
+        v.window_fill = SURFACE;
+        v.window_stroke = Stroke::new(1.0, BORDER);
+        v.window_corner_radius = CornerRadius::same(RADIUS);
+        v.menu_corner_radius = CornerRadius::same(RADIUS);
+        v.extreme_bg_color = Color32::from_gray(24);
+        v.override_text_color = Some(TEXT);
+        v.hyperlink_color = ACCENT;
+        v.selection.bg_fill = ACCENT.gamma_multiply(0.45);
+        v.selection.stroke = Stroke::new(1.5, ACCENT);
+        for w in [
+            &mut v.widgets.noninteractive,
+            &mut v.widgets.inactive,
+            &mut v.widgets.hovered,
+            &mut v.widgets.active,
+            &mut v.widgets.open,
+        ] {
+            w.corner_radius = CornerRadius::same(RADIUS);
+        }
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
+        v.widgets.inactive.weak_bg_fill = SURFACE;
+        v.widgets.inactive.bg_fill = RAISED;
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
+        v.widgets.hovered.weak_bg_fill = RAISED;
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0, MUTED.gamma_multiply(0.6));
+        v.widgets.active.weak_bg_fill = RAISED;
+        v.widgets.open.weak_bg_fill = RAISED;
+    });
+}

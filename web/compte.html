@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mon compte — Epicube Hub</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body data-page="account">
+  <header class="site-header">
+    <a class="brand" href="/"><img src="/favicon.svg" alt="">Epicube Hub</a>
+    <nav class="site-nav" id="nav" aria-label="Compte"></nav>
+  </header>
+
+  <main>
+    <div class="account" id="account" hidden>
+      <h1>Mon compte</h1>
+
+      <div class="row">
+        <div class="row-head">
+          <span class="row-title">Nom d'utilisateur</span>
+          <span class="row-value" id="acc-username"></span>
+        </div>
+      </div>
+      <div class="row">
+        <div class="row-head">
+          <div>
+            <div class="row-title">Adresse e-mail</div>
+            <div class="row-desc" id="acc-email"></div>
+          </div>
+          <button class="btn" type="button" data-toggle="email-form">Modifier</button>
+        </div>
+        <form id="email-form" hidden novalidate>
+          <div class="field">
+            <label for="new-email">Nouvelle adresse e-mail</label>
+            <input id="new-email" type="email" autocomplete="email" required>
+          </div>
+          <div class="field">
+            <label for="email-password">Mot de passe actuel</label>
+            <input id="email-password" type="password" autocomplete="current-password" required>
+          </div>
+          <p class="message" role="status" hidden></p>
+          <div class="actions"><button class="btn primary" type="submit">Enregistrer</button></div>
+        </form>
+      </div>
+
+      <div class="row">
+        <div class="row-head">
+          <div>
+            <div class="row-title">Mot de passe</div>
+          </div>
+          <button class="btn" type="button" data-toggle="password-form">Modifier</button>
+        </div>
+        <form id="password-form" hidden novalidate>
+          <div class="field">
+            <label for="current-password">Mot de passe actuel</label>
+            <input id="current-password" type="password" autocomplete="current-password" required>
+          </div>
+          <div class="field">
+            <label for="new-password">Nouveau mot de passe</label>
+            <input id="new-password" type="password" autocomplete="new-password" required>
+          </div>
+          <div class="field">
+            <label for="confirm-password">Confirmer le nouveau mot de passe</label>
+            <input id="confirm-password" type="password" autocomplete="new-password" required>
+          </div>
+          <p class="message" role="status" hidden></p>
+          <div class="actions"><button class="btn primary" type="submit">Enregistrer</button></div>
+        </form>
+      </div>
+      <div class="row">
+        <div class="row-head">
+          <div>
+            <div class="row-title">Session</div>
+          </div>
+          <button class="btn" type="button" id="logout">Se déconnecter</button>
+        </div>
+      </div>
+
+      <div class="row">
+        <div class="row-head">
+          <div>
+            <div class="row-title">Epicube Hub</div>
+          </div>
+          <a class="btn primary" id="download" aria-disabled="true">Télécharger</a>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">© 2026 Epicube Hub</footer>
+  <script src="/assets/app.js"></script>
+</body>
+</html>

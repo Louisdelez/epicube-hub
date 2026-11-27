@@ -1,0 +1,26 @@
+[package]
+name = "epicube-hub"
+version = "0.1.0"
+edition = "2024"
+description = "Epicube Hub : le lanceur des jeux Epicube"
+license = "MIT"
+repository = "https://github.com/Louisdelez/epicube-hub"
+
+[dependencies]
+anyhow = "1.0.105"
+directories = "6.0.0"
+eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11"] }
+futures-util = "0.3.34"
+hex = "0.4.3"
+epicube-hub-shared = { version = "0.1.0", path = "../shared" }
+reqwest = { version = "0.13.5", features = ["json", "query", "stream"] }
+self-replace = "1.5.1"
+semver = "1.0.28"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.2"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync", "process"] }
+uuid = "1.29.3"
+zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
+tar = "0.4.46"
+flate2 = "1.1.11"
