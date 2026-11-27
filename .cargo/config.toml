@@ -1,0 +1,4 @@
+# En développement (cargo run), l'application range ses données dans le dossier du projet
+# plutôt que dans le dossier personnel. Les versions distribuées ne sont pas concernées.
+[env]
+EPICUBE_HUB_DATA_DIR = { value = "data/client", relative = true }

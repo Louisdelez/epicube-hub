@@ -1,0 +1,10 @@
+target
+data
+.git
+.github
+docs
+docker
+**/.env
+server/storage
+server/server.log
+server/compte-test.txt

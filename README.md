@@ -33,25 +33,24 @@ l'écran de connexion (« Réglages du serveur »).
 - **Site web** : téléchargement de l'application, connexion et gestion du compte.
 - **Mise à jour de l'application elle-même**, sans réinstallation.
 
-## Démarrage rapide (développement)
+## Démarrage rapide
 
-Il faut [Rust](https://rustup.rs) et PostgreSQL.
-
-```bash
-createdb epicube_hub
-cp server/.env.example server/.env    # puis modifier JWT_SECRET et ADMIN_TOKEN
-cd server && cargo run --release       # serveur et site sur http://127.0.0.1:8080
-```
-
-Dans un autre terminal, à la racine du projet :
+Il faut [Docker](https://docs.docker.com/get-docker/) pour le serveur, et
+[Rust](https://rustup.rs) pour l'application.
 
 ```bash
+cp .env.example .env                   # puis remplacer les trois secrets
+docker compose up -d --build           # serveur et site sur http://127.0.0.1:8080
 cargo run -p epicube-hub --release     # l'application
 ```
 
+Toutes les données restent dans le dossier du projet, sous `data/`. Le passage en production
+(HTTPS automatique) est décrit dans [docs/docker.md](docs/docker.md).
+
 ## Documentation
 
-- [Installer et configurer le serveur](docs/serveur.md)
+- [Docker : du développement à la production](docs/docker.md)
+- [Installer le serveur sans Docker](docs/serveur.md)
 - [Publier un jeu et le synchroniser avec GitHub](docs/publier-un-jeu.md)
 - [Développement, architecture et publication d'une version](docs/developpement.md)
 

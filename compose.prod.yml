@@ -1,0 +1,27 @@
+# Complément pour la production : HTTPS automatique avec Caddy.
+#
+#   docker compose -f compose.yml -f compose.prod.yml up -d
+#
+# Il faut HUB_DOMAIN dans .env, et que ce nom de domaine pointe vers la machine
+# (ports 80 et 443 ouverts). Caddy obtient et renouvelle le certificat tout seul.
+
+services:
+  server:
+    # Le serveur n'est plus exposé directement : tout passe par Caddy.
+    ports: !reset []
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - server
+    environment:
+      HUB_DOMAIN: ${HUB_DOMAIN:?définir HUB_DOMAIN dans .env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./data/caddy/data:/data
+      - ./data/caddy/config:/config

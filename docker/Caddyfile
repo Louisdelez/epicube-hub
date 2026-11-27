@@ -1,0 +1,5 @@
+# Reverse proxy HTTPS devant le serveur Epicube Hub.
+{$HUB_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy server:8080
+}

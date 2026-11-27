@@ -4,3 +4,6 @@
 /storage
 /server/server.log
 /server/compte-test.txt
+# Données locales : base PostgreSQL, fichiers du serveur, certificats, données de l'application
+/data
+/docker/initdb/*.sql

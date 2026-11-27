@@ -1,4 +1,7 @@
-# Installer et configurer le serveur
+# Installer le serveur sans Docker
+
+> La méthode recommandée est Docker : voir [docker.md](docker.md). Cette page décrit
+> l'installation directe, avec Rust et PostgreSQL sur la machine.
 
 Le serveur gère les comptes, le catalogue des jeux, la bibliothèque de chaque joueur et la
 synchronisation avec GitHub. Il sert aussi le site web.
