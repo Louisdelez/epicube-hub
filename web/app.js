@@ -4,11 +4,11 @@
 const TOKEN_KEY = "epicube_hub_token";
 // Dépôt GitHub dont les releases fournissent les téléchargements d'Epicube Hub.
 const GITHUB_REPO = "Louisdelez/epicube-hub";
-// Fichier de la dernière release à proposer pour chaque système.
+// Installateur de la dernière release à proposer pour chaque système.
 const DOWNLOADS = {
-  windows: { label: "Windows", file: "epicube-hub-windows-x86_64.zip" },
-  macos: { label: "macOS", file: "epicube-hub-macos-universal.zip" },
-  linux: { label: "Linux", file: "epicube-hub-linux-x86_64.tar.gz" },
+  windows: { label: "Windows", file: "epicube-hub-windows-x86_64-setup.exe" },
+  macos: { label: "macOS", file: "epicube-hub-macos-universal.dmg" },
+  linux: { label: "Linux", file: "epicube-hub-linux-amd64.deb" },
 };
 const $ = (id) => document.getElementById(id);
 

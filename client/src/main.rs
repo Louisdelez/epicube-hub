@@ -9,6 +9,8 @@ mod installer;
 use eframe::egui;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Page de téléchargement de la dernière version.
+pub const RELEASES_URL: &str = "https://github.com/Louisdelez/epicube-hub/releases/latest";
 
 fn main() -> eframe::Result {
     // `epicube-hub --version` : utile pour vérifier un binaire avant de le publier.

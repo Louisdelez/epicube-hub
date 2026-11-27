@@ -8,11 +8,14 @@ les garder à jour, avec son serveur et son site web. Écrit en Rust, pour Windo
 Les versions prêtes à l'emploi sont dans la
 [dernière release](https://github.com/Louisdelez/epicube-hub/releases/latest).
 
-| Système | Fichier | Lancement |
+| Système | Fichier | Installation |
 |---|---|---|
-| Windows 10 / 11 | `epicube-hub-windows-x86_64.zip` | Décompresser, puis ouvrir `epicube-hub.exe` |
-| macOS 11 ou plus récent (Intel et Apple Silicon) | `epicube-hub-macos-universal.zip` | Décompresser, puis ouvrir `Epicube Hub` |
-| Linux x86_64 | `epicube-hub-linux-x86_64.tar.gz` | Décompresser, puis lancer `./epicube-hub` |
+| Windows 10 / 11 | `epicube-hub-windows-x86_64-setup.exe` | Double-cliquer : Epicube Hub s'installe et se lance |
+| macOS 11 ou plus récent (Intel et Apple Silicon) | `epicube-hub-macos-universal.dmg` | Ouvrir, puis glisser Epicube Hub dans Applications |
+| Linux (Debian, Ubuntu…) | `epicube-hub-linux-amd64.deb` | Double-cliquer, ou `sudo apt install ./epicube-hub-linux-amd64.deb` |
+
+Les autres fichiers de la release sont les exécutables seuls : `epicube-hub-linux-x86_64`
+convient aux autres distributions Linux (`chmod +x` puis lancer).
 
 L'application n'est pas signée par un éditeur reconnu : au premier lancement, Windows affiche
 « Windows a protégé votre ordinateur » (choisir *Informations complémentaires* puis *Exécuter

@@ -75,9 +75,18 @@ marquées *admin* exigent `x-admin-token`.
    git push origin main v0.2.0
    ```
 
-3. GitHub Actions (`.github/workflows/build.yml`) compile l'application pour Windows, macOS
-   (application universelle) et Linux, puis attache les archives à la release. Le bouton de
-   téléchargement du site pointe automatiquement vers cette nouvelle release.
+3. GitHub Actions (`.github/workflows/build.yml`) compile l'application et attache à la
+   release un installateur par système, plus les exécutables seuls :
+
+   | Fichier | Rôle |
+   |---|---|
+   | `epicube-hub-windows-x86_64-setup.exe` | Installateur Windows (Inno Setup, `packaging/windows/`) |
+   | `epicube-hub-macos-universal.dmg` | Image disque macOS, application Intel + Apple Silicon |
+   | `epicube-hub-linux-amd64.deb` | Paquet Debian / Ubuntu (`packaging/linux/`) |
+   | `epicube-hub-windows-x86_64.exe`, `epicube-hub-macos-universal`, `epicube-hub-linux-x86_64` | Exécutables seuls |
+
+   Le bouton de téléchargement du site pointe automatiquement vers l'installateur de cette
+   nouvelle release.
 
 ### Mise à jour automatique des applications déjà installées
 
@@ -89,8 +98,11 @@ cargo run -p epicube-hub-publish -- hub --version 0.2.0 --platform windows \
     --file epicube-hub.exe --notes "Nouveautés"
 ```
 
-- Windows et Linux : l'exécutable contenu dans l'archive de la release.
-- macOS : le fichier `epicube-hub-macos-universal` de la release.
+Les fichiers à publier sont les exécutables seuls de la release : `epicube-hub-windows-x86_64.exe`,
+`epicube-hub-macos-universal` et `epicube-hub-linux-x86_64`.
+
+Une application installée par le paquet `.deb` ne peut pas se remplacer elle-même : son
+bouton de mise à jour ouvre la page de téléchargement.
 
 Au démarrage puis toutes les minutes, chaque application compare sa version à la plus récente
 publiée pour son système, télécharge l'exécutable, vérifie son empreinte SHA-256, se remplace

@@ -438,6 +438,11 @@ impl HubApp {
     }
 
     fn start_self_update(&mut self, release: HubRelease) {
+        // Installation gérée par le système : on renvoie vers la page de téléchargement.
+        if !installer::can_self_update() {
+            open_url(crate::RELEASES_URL);
+            return;
+        }
         self.update = UpdateState::Downloading { done: 0, total: release.size_bytes as u64 };
         let (api, paths) = (self.api.clone(), self.paths.clone());
         let emitter = self.backend.emitter.clone();
@@ -1629,6 +1634,20 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     let knob = egui::Rect::from_min_size(egui::pos2(x, rect.top() + 3.0), egui::vec2(18.0, 18.0));
     painter.rect_filled(knob, CornerRadius::ZERO, if *on { ON_ACCENT } else { MUTED });
     resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Ouvre une adresse dans le navigateur par défaut.
+fn open_url(url: &str) {
+    let mut command = if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+    } else if cfg!(target_os = "windows") {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", ""]);
+        c
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    let _ = command.arg(url).spawn();
 }
 
 fn open_folder(path: &std::path::Path) {

@@ -63,39 +63,63 @@ jobs:
         if: runner.os == 'Windows'
         uses: ilammy/setup-nasm@v1
 
+      - name: Version
+        shell: bash
+        run: echo "APP_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' client/Cargo.toml | head -1)" >> "$GITHUB_ENV"
+
+      # Windows : installateur (setup.exe) + exécutable seul.
       - name: Empaquetage (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           cargo build --release --locked -p epicube-hub
           New-Item -ItemType Directory -Force dist | Out-Null
-          Compress-Archive -Path target/release/epicube-hub.exe -DestinationPath dist/epicube-hub-windows-x86_64.zip
+          choco install innosetup --no-progress -y
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" packaging\windows\installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item target/release/epicube-hub.exe dist/epicube-hub-windows-x86_64.exe
 
+      # Linux : paquet .deb (Debian, Ubuntu…) + exécutable seul.
       - name: Empaquetage (Linux)
         if: runner.os == 'Linux'
         run: |
           cargo build --release --locked -p epicube-hub
           mkdir -p dist
-          tar -czf dist/epicube-hub-linux-x86_64.tar.gz -C target/release epicube-hub
+          pkg=dist/deb
+          install -Dm755 target/release/epicube-hub "$pkg/usr/bin/epicube-hub"
+          install -Dm644 packaging/linux/epicube-hub.desktop "$pkg/usr/share/applications/epicube-hub.desktop"
+          install -Dm644 web/favicon.svg "$pkg/usr/share/icons/hicolor/scalable/apps/epicube-hub.svg"
+          mkdir -p "$pkg/DEBIAN"
+          sed "s/__VERSION__/$APP_VERSION/" packaging/linux/control > "$pkg/DEBIAN/control"
+          dpkg-deb --build --root-owner-group "$pkg" dist/epicube-hub-linux-amd64.deb
+          rm -rf "$pkg"
+          cp target/release/epicube-hub dist/epicube-hub-linux-x86_64
 
-      - name: Empaquetage (macOS, application universelle)
+      # macOS : image disque (.dmg) avec l'application universelle + exécutable seul.
+      - name: Empaquetage (macOS)
         if: runner.os == 'macOS'
         run: |
           cargo build --release --locked -p epicube-hub --target aarch64-apple-darwin
           cargo build --release --locked -p epicube-hub --target x86_64-apple-darwin
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' client/Cargo.toml | head -1)
-          app="dist/Epicube Hub.app"
+          mkdir -p dist/dmg
+          app="dist/dmg/Epicube Hub.app"
           mkdir -p "$app/Contents/MacOS"
           lipo -create -output "$app/Contents/MacOS/epicube-hub" \
             target/aarch64-apple-darwin/release/epicube-hub \
             target/x86_64-apple-darwin/release/epicube-hub
-          sed "s/__VERSION__/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+          sed "s/__VERSION__/$APP_VERSION/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
           # Signature locale (sans identité Apple) : requise pour s'exécuter sur les Mac Apple Silicon.
           codesign --force --deep --sign - "$app"
-          # Exécutable universel seul : sert à la mise à jour automatique de l'application.
           cp "$app/Contents/MacOS/epicube-hub" dist/epicube-hub-macos-universal
-          ditto -c -k --keepParent "$app" dist/epicube-hub-macos-universal.zip
-          rm -rf "$app"
+          # Le raccourci vers Applications permet d'installer en glissant l'application dessus.
+          ln -s /Applications dist/dmg/Applications
+          for attempt in 1 2 3; do
+            hdiutil create -volname "Epicube Hub" -srcfolder dist/dmg -ov -format UDZO \
+              dist/epicube-hub-macos-universal.dmg && break
+            sleep 5
+          done
+          test -f dist/epicube-hub-macos-universal.dmg
+          rm -rf dist/dmg
 
       - uses: actions/upload-artifact@v4
         with:

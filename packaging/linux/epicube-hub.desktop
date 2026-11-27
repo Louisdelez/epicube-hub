@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Epicube Hub
+Comment=Le lanceur des jeux Epicube
+Exec=epicube-hub
+Icon=epicube-hub
+Terminal=false
+Categories=Game;
+StartupWMClass=epicube-hub

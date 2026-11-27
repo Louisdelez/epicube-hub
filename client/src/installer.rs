@@ -311,6 +311,21 @@ pub fn launch_game(paths: &Paths, slug: &str, game: &InstalledGame) -> Result<Ch
         .with_context(|| format!("lancement de {} impossible", exe.display()))
 }
 
+/// Vrai si l'application peut remplacer son propre exécutable. Ce n'est pas le cas quand elle
+/// est installée par le système (paquet .deb dans /usr/bin, par exemple).
+pub fn can_self_update() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(dir) = exe.parent() else {
+        return false;
+    };
+    let probe = dir.join(".epicube-hub-ecriture");
+    let writable = fs::File::create(&probe).is_ok();
+    let _ = fs::remove_file(&probe);
+    writable
+}
+
 /// Télécharge la nouvelle version d'Epicube Hub et remplace l'exécutable courant.
 pub async fn self_update(
     api: &Api,

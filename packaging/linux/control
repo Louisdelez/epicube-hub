@@ -1,0 +1,11 @@
+Package: epicube-hub
+Version: __VERSION__
+Architecture: amd64
+Maintainer: Louisdelez <louisdelez@users.noreply.github.com>
+Section: games
+Priority: optional
+Depends: libc6
+Recommends: libvulkan1, libgl1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0
+Homepage: https://github.com/Louisdelez/epicube-hub
+Description: Le lanceur des jeux Epicube
+ Epicube Hub installe vos jeux Epicube, les lance et les garde à jour.
