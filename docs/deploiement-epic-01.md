@@ -29,6 +29,24 @@ Pour une livraison ultérieure, qualifier la nouvelle image, conserver l’ancie
 volume de stockage, puis remplacer uniquement l’image du service. Ne pas régénérer la clé
 `cle-comptes` : elle garantit la continuité des jetons des jeux déjà distribués.
 
+## Mettre à jour le serveur
+
+Epic‑01 ne compile rien : l'image est construite sur un poste de travail, déposée sur la machine,
+puis chargée par `deploy/epic-01/mettre-a-jour.sh`.
+
+```bash
+docker build --platform linux/amd64 -t epicube-hub-server:AAAAMMJJ-nom .
+docker save epicube-hub-server:AAAAMMJJ-nom | gzip > epicube-hub-server-AAAAMMJJ-nom.tar.gz
+scp epicube-hub-server-AAAAMMJJ-nom.tar.gz deploy/epic-01/mettre-a-jour.sh epic-01:
+ssh -t epic-01 'sudo sh mettre-a-jour.sh epicube-hub-server-AAAAMMJJ-nom.tar.gz epicube-hub-server:AAAAMMJJ-nom'
+```
+
+Le script sauvegarde `compose.yml`, change l'image, redémarre `epicube-hub.service` et attend que
+`/api/health` réponde. Sinon il remet l'ancienne image. Attention : si la nouvelle version a
+appliqué une migration de base de données, l'ancienne refuse de démarrer tant que la ligne
+correspondante reste dans `epicube_hub._sqlx_migrations` ; il faut alors la retirer à la main,
+après avoir vérifié que la migration n'a rien détruit.
+
 ## Validation
 
 Le compte rendu de validation est conservé sur le poste de déploiement, hors secrets.
