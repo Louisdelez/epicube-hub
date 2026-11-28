@@ -17,7 +17,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # ---------- Exécution ----------
 FROM debian:bookworm-slim
 # Certificats racine : nécessaires pour interroger l'API GitHub en HTTPS.
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+# curl : le contrôle de santé du conteneur en production (deploy/epic-01/compose.yml) l'utilise.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/ /usr/local/bin/
 WORKDIR /app
 ENV BIND_ADDR=0.0.0.0:8080 \
