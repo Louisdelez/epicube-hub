@@ -278,7 +278,8 @@ impl HubApp {
         f.error = None;
 
         // L'adresse du serveur peut avoir été modifiée sur l'écran de connexion.
-        let url = f.server_url.trim().to_string();
+        let url = crate::server_defaults::normalize_server_url(&f.server_url);
+        f.server_url = url.clone();
         if !url.is_empty() && url != self.settings.server_url {
             self.settings.server_url = url;
             self.settings.save(&self.paths);

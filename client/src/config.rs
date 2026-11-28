@@ -111,6 +111,8 @@ impl Settings {
             settings.server_configuration_version = 1;
             settings.save(paths);
         }
+        let normalized=crate::server_defaults::normalize_server_url(&settings.server_url);
+        if normalized != settings.server_url { settings.server_url=normalized; settings.save(paths); }
         settings
     }
     pub fn save(&self, paths: &Paths) {

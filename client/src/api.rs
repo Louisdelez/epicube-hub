@@ -55,7 +55,7 @@ impl Api {
             .expect("client HTTP");
         Self {
             http,
-            base: base.trim().trim_end_matches('/').to_string(),
+            base: crate::server_defaults::normalize_server_url(base),
             session: Arc::new(Mutex::new(Session { token, ..Default::default() })),
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             paths: None,
