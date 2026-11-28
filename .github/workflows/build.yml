@@ -27,6 +27,8 @@ jobs:
       - name: Bibliothèques système
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
       - run: cargo check --workspace --locked
+      - name: Migration de l’adresse du launcher
+        run: rustc --test client/src/server_defaults.rs -o /tmp/epicube-server-defaults && /tmp/epicube-server-defaults
 
   # Vérifie que l'image Docker du serveur se construit.
   image-docker:

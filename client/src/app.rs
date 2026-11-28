@@ -748,6 +748,7 @@ impl HubApp {
                         };
                         ui.label(RichText::new(title).size(26.0).strong().color(TEXT));
                         ui.label(RichText::new(subtitle).color(MUTED));
+                        ui.label(RichText::new(format!("Serveur : {}", f.server_url)).small().color(MUTED));
                     });
                     ui.add_space(10.0);
 

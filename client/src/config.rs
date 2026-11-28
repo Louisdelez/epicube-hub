@@ -8,7 +8,7 @@ use std::{
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-pub const DEFAULT_SERVER: &str = "https://epicube.ch";
+pub const DEFAULT_SERVER: &str = crate::server_defaults::PRODUCTION_SERVER;
 
 #[derive(Clone)]
 pub struct Paths {
@@ -76,6 +76,8 @@ fn save<T: Serialize>(path: &Path, value: &T) {
 #[serde(default)]
 pub struct Settings {
     pub server_url: String,
+    #[serde(default)]
+    pub server_configuration_version: u8,
     /// Installe les nouvelles versions des jeux dès qu'elles sont détectées.
     pub auto_update_games: bool,
     /// Réduit la fenêtre d'Epicube Hub quand un jeu démarre.
@@ -89,6 +91,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             server_url: std::env::var("EPICUBE_HUB_SERVER").unwrap_or(DEFAULT_SERVER.into()),
+            server_configuration_version: 1,
             auto_update_games: false,
             minimize_on_launch: false,
             last_auto_update: None,
@@ -98,7 +101,17 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load(paths: &Paths) -> Self {
-        load(&paths.settings_file())
+        let mut settings: Self = load(&paths.settings_file());
+        if settings.server_configuration_version == 0 {
+            let development = std::env::var_os("EPICUBE_HUB_SERVER").is_some()
+                || std::env::var_os("EPICUBE_HUB_DATA_DIR").is_some();
+            if let Some(server) = crate::server_defaults::legacy_server_upgrade(&settings.server_url, development) {
+                settings.server_url = server.into();
+            }
+            settings.server_configuration_version = 1;
+            settings.save(paths);
+        }
+        settings
     }
     pub fn save(&self, paths: &Paths) {
         save(&paths.settings_file(), self);

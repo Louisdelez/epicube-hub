@@ -41,6 +41,9 @@ signé émis par Supabase ; la réinitialisation exige une session vérifiée.
 Le site renouvelle les sessions et conserve les jetons de rotation. La déconnexion révoque
 la session Supabase correspondante. Le client natif 0.1.4 conserve aussi le renouvellement,
 renouvelle avant expiration, et utilise `https://epicube.ch` par défaut.
+Les anciennes configurations laissées sur l’adresse locale par défaut sont migrées vers
+`https://epicube.ch`, sans modifier les serveurs personnalisés ni les réglages de développement.
+L’écran de connexion affiche l’adresse effectivement utilisée.
 Les anciens clients peuvent se connecter à cette adresse mais leur session ne se renouvelle
 pas automatiquement ; mettre le client à jour pour ce comportement.
 

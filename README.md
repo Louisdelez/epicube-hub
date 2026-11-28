@@ -49,7 +49,7 @@ avec [la procédure Supabase](docs/supabase.md), puis :
 ```bash
 cp .env.example .env                   # renseigner Supabase et le jeton de publication
 docker compose up -d --build           # serveur et site sur http://127.0.0.1:8080
-cargo run -p epicube-hub --release      # application native
+EPICUBE_HUB_SERVER=http://127.0.0.1:8080 cargo run -p epicube-hub --release
 ```
 
 Les identités et sessions résident dans Supabase Auth, les profils et bibliothèques dans le
