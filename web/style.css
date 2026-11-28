@@ -199,11 +199,27 @@ body[data-page="account"] main { overflow-y: auto; }
   .row-value { text-align: left; }
 }
 
+.site-footer {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 22px;
+}
+
 .site-footer a {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   color: inherit;
   text-decoration: none;
 }
 
 .site-footer a:hover {
-  text-decoration: underline;
+  color: var(--text);
+}
+
+.site-footer .gh {
+  width: 16px;
+  height: 16px;
+  fill: currentColor;
 }
