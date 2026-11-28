@@ -10,6 +10,8 @@
     <string>com.epicube.hub</string>
     <key>CFBundleExecutable</key>
     <string>epicube-hub</string>
+    <key>CFBundleIconFile</key>
+    <string>icon</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

@@ -1963,19 +1963,16 @@ fn side_item(ui: &mut egui::Ui, label: &str, badge: Option<&str>, selected: bool
 
 /// Logo : carré arrondi avec un triangle « lecture ».
 fn logo(ui: &mut egui::Ui, size: f32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(RADIUS), ACCENT);
-    let (c, r) = (rect.center(), size * 0.2);
-    painter.add(egui::Shape::convex_polygon(
-        vec![
-            egui::pos2(c.x - r * 0.75, c.y - r),
-            egui::pos2(c.x + r, c.y),
-            egui::pos2(c.x - r * 0.75, c.y + r),
-        ],
-        ON_ACCENT,
-        Stroke::NONE,
-    ));
+    // L'image est envoyée une fois à la carte graphique, puis retrouvée par son nom.
+    let id = egui::Id::unique("epicube_hub_logo");
+    let texture = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
+        let side = crate::ICON_SIZE as usize;
+        let image = egui::ColorImage::from_rgba_unmultiplied([side, side], crate::ICON_RGBA);
+        let texture = ui.ctx().load_texture("epicube_hub_logo", image, egui::TextureOptions::LINEAR);
+        ui.ctx().data_mut(|d| d.insert_temp(id, texture.clone()));
+        texture
+    });
+    ui.add(egui::Image::new(&texture).fit_to_exact_size(egui::vec2(size, size)));
 }
 
 /// Jaquette générée : une couleur propre à chaque jeu et ses initiales.

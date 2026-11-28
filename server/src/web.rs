@@ -44,7 +44,12 @@ pub fn routes() -> Router<AppState> {
             }),
         )
         .route(
-            "/favicon.svg",
-            get(|| async { page("image/svg+xml", include_str!("../../web/favicon.svg")) }),
+            "/favicon.png",
+            get(|| async {
+                (
+                    [(CONTENT_TYPE, "image/png"), (CACHE_CONTROL, "public, max-age=86400")],
+                    include_bytes!("../../web/favicon.png").as_slice(),
+                )
+            }),
         )
 }

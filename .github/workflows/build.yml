@@ -92,7 +92,8 @@ jobs:
           pkg=dist/deb
           install -Dm755 target/release/epicube-hub "$pkg/usr/bin/epicube-hub"
           install -Dm644 packaging/linux/epicube-hub.desktop "$pkg/usr/share/applications/epicube-hub.desktop"
-          install -Dm644 web/favicon.svg "$pkg/usr/share/icons/hicolor/scalable/apps/epicube-hub.svg"
+          install -Dm644 packaging/icon/icon-512.png "$pkg/usr/share/icons/hicolor/512x512/apps/epicube-hub.png"
+          install -Dm644 packaging/icon/icon-64.png "$pkg/usr/share/icons/hicolor/64x64/apps/epicube-hub.png"
           mkdir -p "$pkg/DEBIAN"
           sed "s/__VERSION__/$APP_VERSION/" packaging/linux/control > "$pkg/DEBIAN/control"
           dpkg-deb --build --root-owner-group "$pkg" dist/epicube-hub-linux-amd64.deb
@@ -112,6 +113,8 @@ jobs:
             target/aarch64-apple-darwin/release/epicube-hub \
             target/x86_64-apple-darwin/release/epicube-hub
           sed "s/__VERSION__/$APP_VERSION/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+          mkdir -p "$app/Contents/Resources"
+          cp packaging/icon/icon.icns "$app/Contents/Resources/icon.icns"
           # Signature locale (sans identité Apple) : requise pour s'exécuter sur les Mac Apple Silicon.
           codesign --force --deep --sign - "$app"
           cp "$app/Contents/MacOS/epicube-hub" dist/epicube-hub-macos-universal
