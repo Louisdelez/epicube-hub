@@ -33,7 +33,7 @@ l'écran de connexion (« Réglages du serveur »).
 - **Synchronisation avec GitHub** : un jeu lié à un dépôt GitHub suit ses releases tout seul.
 - **Téléchargements vérifiés** : taille et empreinte SHA-256 contrôlées avant toute installation.
 - **Un seul compte partout** : le même compte dans l'application, sur le site et dans les jeux,
-  qui sont connectés automatiquement au lancement. Mots de passe hachés avec Argon2id.
+  qui sont connectés automatiquement au lancement. Identités, mots de passe, confirmations et sessions gérés par Supabase Auth.
 - **Site web** : téléchargement de l'application, connexion et gestion du compte.
 - **Mise à jour automatique de l'application** : chaque nouvelle release GitHub s'installe
   toute seule chez les joueurs.
@@ -43,17 +43,23 @@ l'écran de connexion (« Réglages du serveur »).
 Il faut [Docker](https://docs.docker.com/get-docker/) pour le serveur, et
 [Rust](https://rustup.rs) pour l'application.
 
+Le serveur utilise un Supabase auto-hébergé (PostgreSQL et Auth). Préparer son rôle et son schéma
+avec [la procédure Supabase](docs/supabase.md), puis :
+
 ```bash
-cp .env.example .env                   # puis remplacer les trois secrets
+cp .env.example .env                   # renseigner Supabase et le jeton de publication
 docker compose up -d --build           # serveur et site sur http://127.0.0.1:8080
-cargo run -p epicube-hub --release     # l'application
+cargo run -p epicube-hub --release      # application native
 ```
 
-Toutes les données restent dans le dossier du projet, sous `data/`. Le passage en production
+Les identités et sessions résident dans Supabase Auth, les profils et bibliothèques dans le
+schéma PostgreSQL `epicube_hub`, et les archives de jeux dans `data/storage/`. Le passage en production
 (HTTPS automatique) est décrit dans [docs/docker.md](docs/docker.md).
 
 ## Documentation
 
+- [Supabase : comptes et données](docs/supabase.md)
+- [Déploiement Epic‑01 / epicube.ch](docs/deploiement-epic-01.md)
 - [Docker : du développement à la production](docs/docker.md)
 - [Installer le serveur sans Docker](docs/serveur.md)
 - [Publier un jeu et le synchroniser avec GitHub](docs/publier-un-jeu.md)

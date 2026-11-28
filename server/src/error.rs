@@ -12,6 +12,8 @@ pub enum AppError {
     NotFound(String),
     Conflict(String),
     Internal(anyhow::Error),
+    Unavailable(String),
+    RateLimited(String),
 }
 
 pub type AppResult<T> = Result<T, AppError>;
@@ -33,6 +35,8 @@ impl IntoResponse for AppError {
             Self::Forbidden(m) => (StatusCode::FORBIDDEN, m),
             Self::NotFound(m) => (StatusCode::NOT_FOUND, m),
             Self::Conflict(m) => (StatusCode::CONFLICT, m),
+            Self::Unavailable(m) => (StatusCode::SERVICE_UNAVAILABLE, m),
+            Self::RateLimited(m) => (StatusCode::TOO_MANY_REQUESTS, m),
             Self::Internal(e) => {
                 tracing::error!("erreur interne : {e:#}");
                 (

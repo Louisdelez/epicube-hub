@@ -46,6 +46,12 @@ pub struct User {
 pub struct AuthResponse {
     pub token: String,
     pub user: User,
+    #[serde(default)]
+    pub refresh_token: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    #[serde(default)]
+    pub verification_required: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

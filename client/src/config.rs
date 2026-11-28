@@ -8,7 +8,7 @@ use std::{
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-pub const DEFAULT_SERVER: &str = "http://127.0.0.1:8080";
+pub const DEFAULT_SERVER: &str = "https://epicube.ch";
 
 #[derive(Clone)]
 pub struct Paths {
@@ -105,9 +105,13 @@ impl Settings {
     }
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Default, Clone)]
 pub struct Session {
     pub token: Option<String>,
+    #[serde(default)]
+    pub refresh_token: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<i64>,
 }
 
 impl Session {
@@ -116,7 +120,17 @@ impl Session {
     }
     pub fn save(&self, paths: &Paths) {
         let file = paths.session_file();
-        save(&file, self);
+        use std::io::Write;
+        let tmp=file.with_extension(format!("{}.tmp",uuid::Uuid::new_v4()));
+        let mut options=fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+        if let (Ok(mut output),Ok(bytes))=(options.open(&tmp),serde_json::to_vec(self)) {
+            if output.write_all(&bytes).and_then(|_| output.sync_all()).is_ok() {
+                let _=fs::rename(&tmp,&file);
+            }
+        }
+        let _=fs::remove_file(&tmp);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

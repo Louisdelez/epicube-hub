@@ -1,0 +1,16 @@
+[Unit]
+Description=Epicube Hub website and API with Supabase Auth
+Requires=docker.service epic-supabase.service
+After=docker.service epic-supabase.service network-online.target
+RequiresMountsFor=/srv/epicube
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+UMask=0077
+WorkingDirectory=/srv/epicube/epicube-hub
+ExecStart=/usr/bin/docker compose -f /srv/epicube/epicube-hub/compose.yml up -d --pull never
+ExecStop=/usr/bin/docker compose -f /srv/epicube/epicube-hub/compose.yml stop --timeout 30
+TimeoutStartSec=120
+TimeoutStopSec=60
+[Install]
+WantedBy=multi-user.target

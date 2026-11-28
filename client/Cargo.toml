@@ -1,6 +1,6 @@
 [package]
 name = "epicube-hub"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 description = "Epicube Hub : le lanceur des jeux Epicube"
 license = "MIT"

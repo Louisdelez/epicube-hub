@@ -201,7 +201,7 @@ impl HubApp {
                 ctx: cc.egui_ctx.clone(),
             },
         };
-        let api = Api::new(&settings.server_url, session.token.clone());
+        let api = Api::restore(&settings.server_url, session.clone(), &paths);
 
         let mut app = Self {
             installed: Installed::load(&paths),
@@ -305,7 +305,9 @@ impl HubApp {
     }
 
     fn logout(&mut self, message: Option<String>) {
-        Session { token: None }.save(&self.paths);
+        let api=self.api.disconnect();
+        self.backend.rt.spawn(async move { let _=api.logout().await; });
+        Session::default().save(&self.paths);
         game_auth::forget(&self.paths);
         self.api = Api::new(&self.settings.server_url, None);
         self.user = None;
@@ -534,8 +536,13 @@ impl HubApp {
                     }
                 }
                 Event::Auth(Ok(auth)) => {
-                    Session { token: Some(auth.token.clone()) }.save(&self.paths);
-                    self.api = self.api.clone().with_token(auth.token);
+                    if auth.verification_required {
+                        self.form.busy=false;
+                        self.form.error=Some("Compte créé. Confirmez votre e-mail, puis connectez-vous.".into());
+                        self.form.password.clear(); self.form.confirm.clear();
+                        continue;
+                    }
+                    self.api = self.api.clone().with_auth(&auth, &self.paths);
                     self.user = Some(auth.user);
                     self.form.busy = false;
                     self.form.password.clear();

@@ -12,25 +12,50 @@ const DOWNLOADS = {
 };
 const $ = (id) => document.getElementById(id);
 
+const REFRESH_KEY = "epicube_hub_refresh";
+const EXPIRY_KEY = "epicube_hub_expiry";
 const session = {
   get token() { return localStorage.getItem(TOKEN_KEY); },
-  set token(value) {
-    if (value) localStorage.setItem(TOKEN_KEY, value);
-    else localStorage.removeItem(TOKEN_KEY);
+  set token(value) { if (value) localStorage.setItem(TOKEN_KEY, value); else this.clear(); },
+  save(result) {
+    localStorage.setItem(TOKEN_KEY, result.token);
+    if (result.refresh_token) localStorage.setItem(REFRESH_KEY, result.refresh_token); else localStorage.removeItem(REFRESH_KEY);
+    if (result.expires_at) localStorage.setItem(EXPIRY_KEY, String(result.expires_at)); else localStorage.removeItem(EXPIRY_KEY);
   },
+  clear() { [TOKEN_KEY, REFRESH_KEY, EXPIRY_KEY].forEach(k => localStorage.removeItem(k)); },
 };
+let refreshing;
+async function refreshSession(previous) {
+  if (!localStorage.getItem(REFRESH_KEY)) return false;
+  if (refreshing) return refreshing;
+  const renew = async () => {
+    if (session.token !== previous) return Boolean(session.token);
+    const response = await fetch("/api/auth/refresh", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ refresh_token: localStorage.getItem(REFRESH_KEY) }) });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      if (response.status === 401) session.clear();
+      const error = new Error(result.error || "Le renouvellement de la session est indisponible.");
+      error.status = response.status;
+      throw error;
+    }
+    session.save(result);
+    return true;
+  };
+  refreshing = (navigator.locks ? navigator.locks.request("epicube-hub-session", renew) : renew()).finally(() => { refreshing = null; });
+  return refreshing;
+}
 
-/** Appelle l'API du serveur. Lève une Error dont le message est lisible par l'utilisateur. */
-async function api(path, { method = "GET", body, auth = false } = {}) {
+/** Appelle l’API ; la rotation des sessions Supabase est partagée entre les onglets. */
+async function api(path, { method = "GET", body, auth = false, retry = true } = {}) {
+  if (auth && retry && session.token && Number(localStorage.getItem(EXPIRY_KEY) || Infinity) * 1000 < Date.now() + 60000) await refreshSession(session.token);
   const headers = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  if (auth && session.token) headers["Authorization"] = `Bearer ${session.token}`;
+  const token = session.token;
+  if (auth && token) headers["Authorization"] = `Bearer ${token}`;
   let res;
-  try {
-    res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
-  } catch {
-    throw new Error("Impossible de joindre le serveur. Vérifiez votre connexion.");
-  }
+  try { res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }); }
+  catch { throw new Error("Impossible de joindre le serveur. Vérifiez votre connexion."); }
+  if (res.status === 401 && auth && retry && await refreshSession(token)) return api(path, { method, body, auth, retry: false });
   const data = await res.json().catch(() => null);
   if (!res.ok) {
     const error = new Error((data && data.error) || `Le serveur a répondu ${res.status}.`);
@@ -38,6 +63,15 @@ async function api(path, { method = "GET", body, auth = false } = {}) {
     throw error;
   }
   return data;
+}
+
+// Les liens de confirmation/récupération Supabase reviennent ici ; ne pas laisser les tokens dans l’URL.
+const callback = new URLSearchParams(location.hash.slice(1));
+if (callback.has("access_token")) {
+  session.save({ token: callback.get("access_token"), refresh_token: callback.get("refresh_token"), expires_at: callback.get("expires_at") || Math.floor(Date.now()/1000) + Number(callback.get("expires_in") || 3600) });
+  if (callback.get("type") === "recovery") sessionStorage.setItem("epicube_hub_recovery", "1");
+  history.replaceState(null, "", location.pathname);
+  location.replace("/compte");
 }
 
 function detectPlatform() {
@@ -117,7 +151,7 @@ function setupDownload(button) {
 // ---------- Connexion / inscription ----------
 function initAuth() {
   if (session.token) {
-    api("/api/auth/me", { auth: true }).then(() => location.replace("/compte")).catch(() => { session.token = null; });
+    api("/api/auth/me", { auth: true }).then(() => location.replace("/compte")).catch(error => { if (error.status === 401) session.clear(); else setMessage($("auth-message"), error.message); });
   }
   let register = location.hash === "#inscription";
   const form = $("auth-form"), message = $("auth-message"), submit = $("auth-submit");
@@ -158,7 +192,12 @@ function initAuth() {
       const result = register
         ? await api("/api/auth/register", { method: "POST", body: { username, email: $("email").value.trim(), password } })
         : await api("/api/auth/login", { method: "POST", body: { login: username, password } });
-      session.token = result.token;
+      if (result.verification_required) {
+        setMessage(message, "Compte créé. Consultez votre e-mail et cliquez sur le lien de confirmation, puis connectez-vous.", "ok");
+        submit.disabled = false; submit.textContent = label; form.reset();
+        return;
+      }
+      session.save(result);
       location.assign("/compte");
     } catch (error) {
       setMessage(message, error.message);
@@ -167,7 +206,20 @@ function initAuth() {
     }
   });
 
+  $("forgot").addEventListener("click", async () => {
+    const email = prompt("Adresse e-mail de votre compte :", $("email").value || ($("username").value.includes("@") ? $("username").value : ""));
+    if (!email) return;
+    try { await api("/api/auth/recover", { method: "POST", body: { email } }); setMessage(message, "Si ce compte existe, un lien de récupération a été envoyé.", "ok"); }
+    catch (error) { setMessage(message, error.message); }
+  });
+  $("resend").addEventListener("click", async () => {
+    const email = prompt("Adresse e-mail à confirmer :", $("email").value || "");
+    if (!email) return;
+    try { await api("/api/auth/resend", { method: "POST", body: { email } }); setMessage(message, "Consultez votre e-mail pour confirmer votre adresse.", "ok"); }
+    catch (error) { setMessage(message, error.message); }
+  });
   render();
+  if (callback.has("error_description")) { setMessage(message, callback.get("error_description")); history.replaceState(null, "", location.pathname); }
   $("username").focus();
 }
 
@@ -179,6 +231,14 @@ async function initAccount() {
   $("acc-username").textContent = user.username;
   $("acc-email").textContent = user.email;
   show($("account"), true);
+
+  const recovery = sessionStorage.getItem("epicube_hub_recovery") === "1";
+  if (recovery) {
+    show($("password-form"), true);
+    show($("current-password").closest(".field"), false);
+    $("current-password").required = false;
+    $("new-password").focus();
+  }
 
   // Boutons « Modifier » : ouvrent ou referment le formulaire de leur ligne.
   document.querySelectorAll("[data-toggle]").forEach((button) => {
@@ -213,7 +273,7 @@ async function initAccount() {
       if (!email || !password) throw new Error("Remplissez tous les champs.");
       const updated = await api("/api/auth/email", { method: "POST", auth: true, body: { email, current_password: password } });
       $("acc-email").textContent = updated.email;
-      return "Adresse e-mail modifiée.";
+      return updated.email_change_pending ? "Un lien de confirmation a été envoyé. Validez le changement depuis vos e-mails." : "Adresse e-mail modifiée.";
     });
   });
 
@@ -221,17 +281,24 @@ async function initAccount() {
     event.preventDefault();
     submitForm(event.target, async () => {
       const current = $("current-password").value, next = $("new-password").value;
-      if (!current || !next) throw new Error("Remplissez tous les champs.");
+      if ((!recovery && !current) || !next) throw new Error("Remplissez tous les champs.");
       if (next.length < 8) throw new Error("Le nouveau mot de passe doit faire au moins 8 caractères.");
       if (next !== $("confirm-password").value) throw new Error("Les deux mots de passe ne correspondent pas.");
-      await api("/api/auth/password", { method: "POST", auth: true, body: { current_password: current, new_password: next } });
+      if (recovery) {
+        await api("/api/auth/reset-password", { method: "POST", auth: true, body: { password: next } });
+        sessionStorage.removeItem("epicube_hub_recovery");
+      } else {
+        const result = await api("/api/auth/password", { method: "POST", auth: true, body: { current_password: current, new_password: next } });
+        session.save(result);
+      }
       return "Mot de passe modifié.";
     });
   });
 
-  $("logout").addEventListener("click", () => {
-    session.token = null;
-    location.assign("/");
+  $("logout").addEventListener("click", async () => {
+    try { await api("/api/auth/logout", { method: "POST", auth: true }); }
+    catch (error) { if (error.status !== 401) { alert(error.message); return; } }
+    session.clear(); sessionStorage.removeItem("epicube_hub_recovery"); location.assign("/");
   });
 
   setupDownload($("download"));

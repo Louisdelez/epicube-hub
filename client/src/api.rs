@@ -6,6 +6,8 @@ use epicube_hub_shared::{
 };
 use reqwest::{Response, StatusCode};
 use serde::de::DeserializeOwned;
+use std::sync::{Arc, Mutex};
+use crate::config::{Paths, Session};
 
 #[derive(Debug, Clone)]
 pub struct ApiFail {
@@ -39,7 +41,9 @@ pub type ApiResult<T> = Result<T, ApiFail>;
 pub struct Api {
     http: reqwest::Client,
     base: String,
-    token: Option<String>,
+    session: Arc<Mutex<Session>>,
+    refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    paths: Option<Paths>,
 }
 
 impl Api {
@@ -52,18 +56,59 @@ impl Api {
         Self {
             http,
             base: base.trim().trim_end_matches('/').to_string(),
-            token,
+            session: Arc::new(Mutex::new(Session { token, ..Default::default() })),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            paths: None,
         }
     }
 
-    pub fn with_token(mut self, token: String) -> Self {
-        self.token = Some(token);
+    pub fn restore(base: &str, session: Session, paths: &Paths) -> Self {
+        let mut api=Self::new(base,None);
+        api.session=Arc::new(Mutex::new(session));
+        api.paths=Some(paths.clone());
+        api
+    }
+    pub fn with_auth(mut self, auth: &AuthResponse, paths: &Paths) -> Self {
+        self.paths=Some(paths.clone());
+        self.save_session(auth);
         self
+    }
+    fn save_session(&self, auth: &AuthResponse) {
+        let value=Session { token:Some(auth.token.clone()),refresh_token:auth.refresh_token.clone(),expires_at:auth.expires_at };
+        if let Some(paths)=&self.paths { value.save(paths); }
+        *self.session.lock().expect("session")=value;
+    }
+    async fn ensure_fresh(&self)->ApiResult<()> {
+        let _lock=self.refresh_lock.lock().await;
+        let session=self.session.lock().expect("session").clone();
+        if session.expires_at.is_none_or(|exp| exp>chrono::Utc::now().timestamp()+60) {return Ok(());}
+        let Some(refresh)=session.refresh_token else {return Ok(());};
+        let response=self.http.post(format!("{}/api/auth/refresh",self.base))
+            .json(&serde_json::json!({"refresh_token":refresh})).send().await?;
+        let result:ApiResult<AuthResponse>=Self::json(response).await;
+        let mut current=self.session.lock().expect("session");
+        if current.token != session.token { return Ok(()); }
+        let auth=result?;
+        let value=Session { token:Some(auth.token),refresh_token:auth.refresh_token,expires_at:auth.expires_at };
+        if let Some(paths)=&self.paths { value.save(paths); }
+        *current=value;
+        Ok(())
+    }
+    pub fn disconnect(&self) -> Self {
+        let snapshot=std::mem::take(&mut *self.session.lock().expect("session"));
+        let mut detached=Self::new(&self.base,None);
+        detached.session=Arc::new(Mutex::new(snapshot));
+        detached
+    }
+    pub async fn logout(&self)->ApiResult<()> {
+        self.ensure_fresh().await?;
+        Self::ok(self.authed(self.http.post(format!("{}/api/auth/logout",self.base))).send().await?).await?;
+        Ok(())
     }
 
     fn get(&self, path: &str) -> reqwest::RequestBuilder {
         let req = self.http.get(format!("{}{path}", self.base));
-        match &self.token {
+        match &self.session.lock().expect("session").token {
             Some(t) => req.bearer_auth(t),
             None => req,
         }
@@ -100,28 +145,39 @@ impl Api {
     }
 
     pub async fn me(&self) -> ApiResult<User> {
+        self.ensure_fresh().await?;
         Self::json(self.get("/api/auth/me").send().await?).await
     }
 
     fn authed(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        match &self.token {
+        match &self.session.lock().expect("session").token {
             Some(t) => req.bearer_auth(t),
             None => req,
         }
     }
 
     pub async fn change_password(&self, current: String, new: String) -> ApiResult<()> {
+        self.ensure_fresh().await?;
+        let _mutation=self.refresh_lock.lock().await;
+        let expected=self.session.lock().expect("session").token.clone();
         let url = format!("{}/api/auth/password", self.base);
         let body = ChangePasswordRequest {
             current_password: current,
             new_password: new,
         };
-        Self::ok(self.authed(self.http.post(url)).json(&body).send().await?).await?;
+        let auth: AuthResponse = Self::json(self.authed(self.http.post(url)).json(&body).send().await?).await?;
+        let mut current=self.session.lock().expect("session");
+        if current.token==expected {
+            let value=Session { token:Some(auth.token),refresh_token:auth.refresh_token,expires_at:auth.expires_at };
+            if let Some(paths)=&self.paths { value.save(paths); }
+            *current=value;
+        }
         Ok(())
     }
 
     /// Demande un jeton de jeu pour le compte connecté.
     pub async fn game_token(&self, session_key: &str) -> ApiResult<GameTokenResponse> {
+        self.ensure_fresh().await?;
         let url = format!("{}/api/auth/game-token", self.base);
         let body = GameTokenRequest {
             session_key: session_key.to_string(),
@@ -130,18 +186,21 @@ impl Api {
     }
 
     pub async fn add_to_library(&self, slug: &str) -> ApiResult<()> {
+        self.ensure_fresh().await?;
         let url = format!("{}/api/library/{slug}", self.base);
         Self::ok(self.authed(self.http.post(url)).send().await?).await?;
         Ok(())
     }
 
     pub async fn remove_from_library(&self, slug: &str) -> ApiResult<()> {
+        self.ensure_fresh().await?;
         let url = format!("{}/api/library/{slug}", self.base);
         Self::ok(self.authed(self.http.delete(url)).send().await?).await?;
         Ok(())
     }
 
     pub async fn games(&self) -> ApiResult<Vec<GameInfo>> {
+        self.ensure_fresh().await?;
         let req = self
             .get("/api/games")
             .query(&[("platform", current_platform()), ("arch", current_arch())]);
@@ -149,6 +208,7 @@ impl Api {
     }
 
     pub async fn download_game(&self, slug: &str, version: &str) -> ApiResult<Response> {
+        self.ensure_fresh().await?;
         let req = self
             .get(&format!("/api/games/{slug}/download"))
             .query(&[

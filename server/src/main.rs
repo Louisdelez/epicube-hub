@@ -22,7 +22,7 @@ use tower_http::trace::TraceLayer;
 #[derive(Clone)]
 pub struct AppState {
     pub db: PgPool,
-    pub jwt_secret: Arc<str>,
+    pub auth: auth::SupabaseAuth,
     pub admin_token: Arc<str>,
     pub storage_dir: Arc<PathBuf>,
     /// Clé qui signe les jetons de jeu (compte unique dans les jeux).
@@ -46,12 +46,8 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let jwt_secret = env("JWT_SECRET")?;
+    let auth = auth::SupabaseAuth::new(&env("SUPABASE_AUTH_URL")?, env("SUPABASE_ANON_KEY")?, &env("PUBLIC_SITE_URL")?)?;
     let admin_token = env("ADMIN_TOKEN")?;
-    anyhow::ensure!(
-        jwt_secret.len() >= 16,
-        "JWT_SECRET doit faire au moins 16 caractères"
-    );
     anyhow::ensure!(
         admin_token.len() >= 8,
         "ADMIN_TOKEN doit faire au moins 8 caractères"
@@ -62,6 +58,10 @@ async fn main() -> anyhow::Result<()> {
 
     let db = PgPoolOptions::new()
         .max_connections(10)
+        .after_connect(|conn, _| Box::pin(async move {
+            sqlx::query("SET search_path TO epicube_hub, public").execute(conn).await?;
+            Ok(())
+        }))
         .connect(&env("DATABASE_URL")?)
         .await
         .context("connexion à PostgreSQL impossible")?;
@@ -78,7 +78,7 @@ async fn main() -> anyhow::Result<()> {
 
     let state = AppState {
         db,
-        jwt_secret: jwt_secret.into(),
+        auth,
         admin_token: admin_token.into(),
         account_key: Arc::new(account_key),
         storage_dir: Arc::new(storage_dir),
@@ -119,8 +119,14 @@ async fn main() -> anyhow::Result<()> {
 
     let app = Router::new()
         .route("/api/health", get(|| async { "ok" }))
+        .route("/auth/v1/verify", get(auth::verify_link))
         .route("/api/auth/register", post(auth::register))
         .route("/api/auth/login", post(auth::login))
+        .route("/api/auth/refresh", post(auth::refresh))
+        .route("/api/auth/logout", post(auth::logout))
+        .route("/api/auth/recover", post(auth::recover))
+        .route("/api/auth/resend", post(auth::resend))
+        .route("/api/auth/reset-password", post(auth::reset_password))
         .route("/api/auth/me", get(auth::me))
         .route("/api/auth/password", post(auth::change_password))
         .route("/api/auth/email", post(auth::change_email))

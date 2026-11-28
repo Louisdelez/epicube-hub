@@ -9,17 +9,17 @@ synchronisation avec GitHub. Il sert aussi le site web.
 ## Prérequis
 
 - [Rust](https://rustup.rs) (version stable)
-- PostgreSQL 14 ou plus récent
+- Supabase auto-hébergé : PostgreSQL et Auth / GoTrue (voir [supabase.md](supabase.md))
 
 ## Installation
 
 ```bash
-createdb epicube_hub
+# Préparer le rôle et le schéma dans le PostgreSQL Supabase existant.
 cp server/.env.example server/.env
 cd server && cargo run --release
 ```
 
-Les tables sont créées automatiquement au premier démarrage (migrations dans
+Les tables du schéma privé `epicube_hub` sont créées automatiquement au premier démarrage (migrations dans
 `server/migrations/`). Le serveur lit `.env` dans le dossier d'où il est lancé.
 
 ## Configuration (`server/.env`)
@@ -27,7 +27,9 @@ Les tables sont créées automatiquement au premier démarrage (migrations dans
 | Variable | Rôle | Valeur par défaut |
 |---|---|---|
 | `DATABASE_URL` | Connexion PostgreSQL | *obligatoire* |
-| `JWT_SECRET` | Secret de signature des sessions, 16 caractères minimum | *obligatoire* |
+| `SUPABASE_AUTH_URL` | URL interne du service Auth ou passerelle `/auth/v1` | *obligatoire* |
+| `SUPABASE_ANON_KEY` | Clé publique du projet Supabase | *obligatoire* |
+| `PUBLIC_SITE_URL` | Origine publique et retour des confirmations | *obligatoire* |
 | `ADMIN_TOKEN` | Jeton exigé pour publier, 8 caractères minimum | *obligatoire* |
 | `BIND_ADDR` | Adresse d'écoute | `0.0.0.0:8080` |
 | `STORAGE_DIR` | Dossier des archives envoyées au serveur | `./storage` |
