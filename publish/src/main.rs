@@ -82,6 +82,21 @@ enum Command {
         #[arg(long, default_value = "")]
         changelog: String,
     },
+    /// Publie un mod dans la bibliothèque d'un jeu (ou sa nouvelle version)
+    Mod {
+        /// Identifiant du jeu
+        #[arg(long, default_value = "epicube-craft")]
+        game: String,
+        /// Dossier du mod (celui qui contient mod.json), ou son archive .zip
+        path: PathBuf,
+    },
+    /// Retire un mod de la bibliothèque d'un jeu
+    DeleteMod {
+        #[arg(long, default_value = "epicube-craft")]
+        game: String,
+        /// Identifiant du mod
+        id: String,
+    },
     /// Publie une nouvelle version d'Epicube Hub lui-même
     Hub {
         /// Version semver, ex. "0.2.0" (doit correspondre à celle du binaire)
@@ -234,6 +249,42 @@ fn main() -> Result<()> {
             }
             check(res?)?;
             println!("« {slug} » {version} publié pour {platform}.");
+        }
+        Command::Mod { game, path } => {
+            let (archive, temporary) = if path.is_dir() {
+                let out = std::env::temp_dir().join(format!("epicube-hub-mod-{}.zip", std::process::id()));
+                zip_mod(&path, &out)?;
+                (out, true)
+            } else {
+                (path, false)
+            };
+            let sent = (|| -> Result<String> {
+                let manifest = read_mod_manifest(&archive)?;
+                let field = |name: &str| manifest[name].as_str().unwrap_or_default().to_string();
+                let (id, version) = (field("id"), field("version"));
+                let name = if field("name").is_empty() { field("nom") } else { field("name") };
+                if id.is_empty() || name.is_empty() || version.is_empty() {
+                    bail!("mod.json doit donner « id », « name » et « version »");
+                }
+                let author = if field("author").is_empty() { field("auteur") } else { field("author") };
+                let form = Form::new()
+                    .text("id", id.clone())
+                    .text("name", name.clone())
+                    .text("version", version.clone())
+                    .text("description", field("description"))
+                    .text("author", author)
+                    .file("file", &archive)?;
+                check(client.post(format!("{base}/api/admin/games/{game}/mods")).header(ADMIN_HEADER, &token).multipart(form).send()?)?;
+                Ok(format!("Mod « {name} » {version} ({id}) publié pour {game}."))
+            })();
+            if temporary {
+                let _ = std::fs::remove_file(&archive);
+            }
+            println!("{}", sent?);
+        }
+        Command::DeleteMod { game, id } => {
+            check(client.delete(format!("{base}/api/admin/games/{game}/mods/{id}")).header(ADMIN_HEADER, &token).send()?)?;
+            println!("Mod « {id} » retiré de {game}.");
         }
         Command::Hub {
             version,
@@ -390,4 +441,55 @@ fn zip_dir(dir: &Path, out: &Path) -> Result<()> {
     }
     zip.finish()?.flush()?;
     Ok(())
+}
+
+/// Dossiers et fichiers d'un mod qui partent dans son archive ; ses sources restent chez son créateur.
+const MOD_FOLDERS: [&str; 4] = ["textures", "sons", "modeles", "donnees"];
+const MOD_FILES: [&str; 5] = [".json", ".lua", ".wasm", ".png", ".txt"];
+
+/// Compresse le dossier d'un mod.
+fn zip_mod(dir: &Path, out: &Path) -> Result<()> {
+    if !dir.join("mod.json").exists() {
+        bail!("{} ne contient pas de mod.json", dir.display());
+    }
+    let mut writer = zip::ZipWriter::new(File::create(out)?);
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let mut entries: Vec<_> = walkdir::WalkDir::new(dir).min_depth(1).into_iter().collect::<Result<_, _>>()?;
+    entries.sort_by(|a, b| a.path().cmp(b.path()));
+    for entry in entries {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let rel = entry.path().strip_prefix(dir)?;
+        let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+        let kept = match parts.as_slice() {
+            [file] => MOD_FILES.iter().any(|ext| file.ends_with(ext)),
+            [folder, ..] => MOD_FOLDERS.contains(&folder.as_str()),
+            [] => false,
+        };
+        if !kept || parts.iter().any(|p| p.starts_with('.')) {
+            continue;
+        }
+        writer.start_file(parts.join("/"), options)?;
+        std::io::copy(&mut File::open(entry.path())?, &mut writer)?;
+    }
+    writer.finish()?;
+    Ok(())
+}
+
+/// Lit mod.json dans l'archive d'un mod (à la racine, ou dans son dossier unique).
+fn read_mod_manifest(archive: &Path) -> Result<serde_json::Value> {
+    let mut zip = zip::ZipArchive::new(File::open(archive).with_context(|| format!("lecture de {}", archive.display()))?)?;
+    // mod.json : à la racine, ou dans le dossier unique qui entoure le mod.
+    let mut name: Option<String> = None;
+    for i in 0..zip.len() {
+        let n = zip.by_index(i)?.name()?.to_string();
+        if (n == "mod.json" || n.ends_with("/mod.json")) && name.as_ref().is_none_or(|best| n.len() < best.len()) {
+            name = Some(n);
+        }
+    }
+    let name = name.context("mod.json absent de l'archive")?;
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name(&name)?, &mut text)?;
+    serde_json::from_str(&text).context("mod.json illisible")
 }

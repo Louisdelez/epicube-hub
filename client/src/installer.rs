@@ -57,6 +57,9 @@ async fn download_verified(
 }
 
 /// Installe ou met à jour un jeu. `progress(reçu, total)` suit le téléchargement,
+/// Dossier des mods d'un jeu, toujours conservé.
+const MODS_DIR: &str = "mods";
+
 /// `extracting()` est appelé quand la décompression commence. Les éléments de `preserve`
 /// (sauvegardes, réglages) présents dans l'ancienne installation sont conservés.
 pub async fn install_game(
@@ -68,6 +71,11 @@ pub async fn install_game(
     progress: impl FnMut(u64, u64),
     extracting: impl FnOnce(),
 ) -> Result<InstalledGame> {
+    // Les mods installés par le joueur survivent aux mises à jour du jeu, comme ses sauvegardes.
+    let mut preserve = preserve.to_vec();
+    if !preserve.iter().any(|p| p == MODS_DIR) {
+        preserve.push(MODS_DIR.to_string());
+    }
     let archive = paths.downloads_dir().join(format!("{slug}.part"));
     let result = async {
         // L'archive vient soit de GitHub (adresse directe), soit du serveur Epicube Hub.
@@ -83,7 +91,7 @@ pub async fn install_game(
         let staging = paths.games_dir().join(format!(".{slug}.new"));
         let backup = paths.games_dir().join(format!(".{slug}.old"));
         let (archive, executable) = (archive.clone(), version.executable.clone());
-        let keep = preserve.to_vec();
+        let keep = preserve.clone();
         tokio::task::spawn_blocking(move || {
             extract_and_swap(&archive, &staging, &backup, &final_dir, &executable, &keep)
         })
@@ -92,7 +100,7 @@ pub async fn install_game(
         Ok(InstalledGame {
             version: version.version.clone(),
             executable: version.executable.clone(),
-            preserve: preserve.to_vec(),
+            preserve,
         })
     }
     .await;

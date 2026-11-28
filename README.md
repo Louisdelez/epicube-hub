@@ -34,6 +34,7 @@ l'écran de connexion (« Réglages du serveur »).
 - **Téléchargements vérifiés** : taille et empreinte SHA-256 contrôlées avant toute installation.
 - **Un seul compte partout** : le même compte dans l'application, sur le site et dans les jeux,
   qui sont connectés automatiquement au lancement. Identités, mots de passe, confirmations et sessions gérés par Supabase Auth.
+- **Bibliothèque de mods** : les mods publiés pour un jeu s'installent depuis le jeu lui-même.
 - **Site web** : téléchargement de l'application, connexion et gestion du compte.
 - **Mise à jour automatique de l'application** : chaque nouvelle release GitHub s'installe
   toute seule chez les joueurs.

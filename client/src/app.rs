@@ -476,9 +476,10 @@ impl HubApp {
             self.running.remove(slug);
             return;
         };
-        let env = session.as_ref().map(|s| s.env());
-        let env: &[(&str, &str)] = env.as_ref().map_or(&[], |e| e.as_slice());
-        match installer::launch_game(&self.paths, slug, game, env) {
+        // Le jeu reçoit le compte du joueur, et l'adresse du Hub pour sa bibliothèque de mods.
+        let mut env: Vec<(&str, &str)> = session.as_ref().map(|s| s.env().to_vec()).unwrap_or_default();
+        env.push((game_auth::HUB_ENV, self.settings.server_url.as_str()));
+        match installer::launch_game(&self.paths, slug, game, &env) {
             Ok(mut child) => {
                 if self.settings.minimize_on_launch {
                     self.backend

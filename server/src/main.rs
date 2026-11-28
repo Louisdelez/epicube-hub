@@ -6,6 +6,7 @@ mod error;
 mod game_tokens;
 mod games;
 mod github;
+mod mods;
 mod reports;
 mod web;
 
@@ -114,6 +115,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/games/{slug}", delete(admin::delete_game))
         .route("/games/{slug}/versions", post(admin::upload_game_version))
         .route("/games/{slug}/github", post(admin::link_github))
+        .route("/games/{slug}/mods", post(mods::publish))
+        .route("/games/{slug}/mods/{id}", delete(mods::delete))
         .route("/hub", post(admin::upload_hub))
         .route("/reports", get(reports::list))
         .route("/reports/{id}", get(reports::show).delete(reports::delete))
@@ -142,6 +145,8 @@ async fn main() -> anyhow::Result<()> {
             post(games::add_to_library).delete(games::remove_from_library),
         )
         .route("/api/games/{slug}/download", get(games::download_game))
+        .route("/api/games/{slug}/mods", get(mods::list))
+        .route("/api/games/{slug}/mods/{id}/download", get(mods::download))
         .route("/api/reports", post(reports::create))
         .route("/api/hub/latest", get(games::hub_latest))
         .route("/api/hub/download", get(games::hub_download))

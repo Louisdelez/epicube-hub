@@ -42,7 +42,7 @@ pub fn require_admin(state: &AppState, headers: &HeaderMap) -> AppResult<()> {
 }
 
 /// Identifiant sûr à utiliser dans un chemin de fichier.
-fn check_ident(kind: &str, value: &str) -> AppResult<()> {
+pub(crate) fn check_ident(kind: &str, value: &str) -> AppResult<()> {
     let ok = !value.is_empty()
         && value.len() <= 64
         && !value.starts_with('.')
@@ -58,15 +58,15 @@ fn check_ident(kind: &str, value: &str) -> AppResult<()> {
     }
 }
 
-struct Upload {
-    fields: HashMap<String, String>,
+pub(crate) struct Upload {
+    pub(crate) fields: HashMap<String, String>,
     tmp_path: PathBuf,
-    size_bytes: i64,
-    sha256: String,
+    pub(crate) size_bytes: i64,
+    pub(crate) sha256: String,
 }
 
 impl Upload {
-    fn field(&self, name: &str) -> AppResult<&str> {
+    pub(crate) fn field(&self, name: &str) -> AppResult<&str> {
         self.fields
             .get(name)
             .map(|s| s.as_str())
@@ -74,12 +74,12 @@ impl Upload {
             .ok_or_else(|| AppError::bad(format!("Champ « {name} » manquant.")))
     }
 
-    async fn discard(&self) {
+    pub(crate) async fn discard(&self) {
         let _ = tokio::fs::remove_file(&self.tmp_path).await;
     }
 
     /// Déplace le fichier reçu vers son emplacement définitif (relatif au stockage).
-    async fn store(&self, state: &AppState, rel: &str) -> AppResult<()> {
+    pub(crate) async fn store(&self, state: &AppState, rel: &str) -> AppResult<()> {
         let dest = state.storage_dir.join(rel);
         if let Some(parent) = dest.parent() {
             tokio::fs::create_dir_all(parent).await?;
@@ -90,7 +90,7 @@ impl Upload {
 }
 
 /// Lit un formulaire multipart : champs texte + un champ `file` écrit sur disque en flux.
-async fn receive_upload(state: &AppState, mut multipart: Multipart) -> AppResult<Upload> {
+pub(crate) async fn receive_upload(state: &AppState, mut multipart: Multipart) -> AppResult<Upload> {
     let tmp_dir = state.storage_dir.join("tmp");
     tokio::fs::create_dir_all(&tmp_dir).await?;
     let tmp_path = tmp_dir.join(Uuid::new_v4().to_string());

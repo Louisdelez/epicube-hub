@@ -260,7 +260,7 @@ pub async fn hub_download(
     .await
 }
 
-async fn serve_file(path: &FsPath, download_name: &str) -> AppResult<Response> {
+pub(crate) async fn serve_file(path: &FsPath, download_name: &str) -> AppResult<Response> {
     let file = tokio::fs::File::open(path)
         .await
         .map_err(|e| anyhow::anyhow!("fichier manquant {} : {e}", path.display()))?;

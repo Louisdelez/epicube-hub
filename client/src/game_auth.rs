@@ -19,6 +19,8 @@ use crate::{api::Api, config::Paths};
 pub const TOKEN_ENV: &str = "EPICUBE_JETON";
 pub const SESSION_ENV: &str = "EPICUBE_CLE_SESSION";
 pub const SERVICE_ENV: &str = "EPICUBE_CLE_COMPTES";
+/// Adresse d'Epicube Hub, où le jeu lit sa bibliothèque de mods.
+pub const HUB_ENV: &str = "EPICUBE_HUB";
 
 /// Un jeton est renouvelé quand il lui reste moins que cette durée, pour qu'une longue
 /// partie ne se retrouve pas avec une session expirée.

@@ -79,3 +79,28 @@ cargo run -p epicube-hub-publish -- delete-game --slug mon-jeu
 
 Le jeu disparaît de la boutique et des bibliothèques. Les copies déjà installées chez les
 joueurs ne sont pas supprimées.
+
+## Publier un mod
+
+Chaque jeu a sa bibliothèque de mods, que les joueurs consultent depuis le jeu
+(dans Epicube Craft : **Paramètres → Mods**). Un mod se publie depuis son dossier (celui qui
+contient `mod.json`) ou son archive `.zip` :
+
+```bash
+epicube-hub-publish mod chemin/vers/mon-mod              # pour Epicube Craft
+epicube-hub-publish mod --game autre-jeu mon-mod.zip
+epicube-hub-publish delete-mod mon-mod                   # le retire de la bibliothèque
+```
+
+Publier à nouveau le même mod avec une autre version le met à jour. La liste et le
+téléchargement des mods sont publics :
+
+| Route | Rôle |
+|---|---|
+| `GET /api/games/{jeu}/mods` | liste des mods : identifiant, nom, description, auteur, version, taille, empreinte |
+| `GET /api/games/{jeu}/mods/{mod}/download` | archive du mod |
+
+Le lanceur donne au jeu l'adresse du serveur (variable `EPICUBE_HUB`) et conserve son dossier
+`mods` lors des mises à jour. L'écriture d'un mod est décrite dans la
+[documentation d'Epicube Craft](https://github.com/Louisdelez/epicube-craft/blob/main/docs/mods.md).
+
