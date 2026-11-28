@@ -63,3 +63,16 @@ quatre-vingt-dix jours ; on n'écrit qu'à ses amis, quarante messages par minut
 
 Une partie privée figure dans la liste avec un cadenas ; son adresse n'est donnée qu'à celui qui
 l'héberge et à ses amis, et son serveur refuse les autres.
+
+## Bibliothèque de skins
+
+Les joueurs d'Epicube Craft publient les skins qu'ils dessinent ; le jeu les montre dans **Paramètres → Skin → Bibliothèque**.
+
+| Route | Rôle |
+|---|---|
+| `GET /api/skins?q=&page=&per=&mine=` | les skins publiés, les plus récents d'abord (recherche par nom ou auteur) |
+| `GET /api/skins/{id}/png` | l'image, un PNG de 64 × 64 |
+| `POST /api/skins?name=...` | publie un skin (le corps est l'image) ; compte requis, trente au plus par compte |
+| `DELETE /api/skins/{id}` | retire un de ses skins |
+
+Lire est ouvert à tous ; publier et retirer demandent le jeton de jeu ou la session du lanceur.

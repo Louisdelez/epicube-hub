@@ -9,6 +9,7 @@ mod games;
 mod github;
 mod mods;
 mod relay;
+mod skins;
 mod reports;
 mod servers;
 mod web;
@@ -178,6 +179,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/friends/{id}/accept", post(friends::accept))
         .route("/api/friends/presence", post(friends::presence))
         .route("/api/friends/{id}/messages", get(friends::conversation).post(friends::send))
+        .route("/api/skins", get(skins::list).post(skins::publish))
+        .route("/api/skins/me", get(skins::me))
+        .route("/api/skins/{id}", delete(skins::remove))
+        .route("/api/skins/{id}/png", get(skins::image))
         .route("/api/games/{slug}/servers", get(servers::list).post(servers::announce))
         .route("/api/games/{slug}/servers/{id}", axum::routing::put(servers::heartbeat).delete(servers::remove))
         .route("/api/games/{slug}/mods", get(mods::list))
