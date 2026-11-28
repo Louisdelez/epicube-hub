@@ -13,6 +13,8 @@ services:
     ports:
       - "127.0.0.1:30880:8080"
       - "10.0.0.4:30880:8080"
+      # Relais des parties hébergées chez les joueurs : le frontal y renvoie le port public 25601.
+      - "10.0.0.4:25601:25601"
     networks:
       - supabase
     read_only: true

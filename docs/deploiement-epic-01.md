@@ -47,6 +47,42 @@ appliqué une migration de base de données, l'ancienne refuse de démarrer tant
 correspondante reste dans `epicube_hub._sqlx_migrations` ; il faut alors la retirer à la main,
 après avoir vérifié que la migration n'a rien détruit.
 
+## Relais des parties
+
+Les parties hébergées chez les joueurs passent par le relais du Hub (voir [parties.md](parties.md)).
+Il lui faut trois réglages, à faire une fois :
+
+1. Dans `/srv/epicube/epicube-hub/config/server.env`, l'adresse que les joueurs composent :
+
+   ```text
+   RELAY_PUBLIC=epicube.ch:25601
+   ```
+
+2. Dans `/srv/epicube/epicube-hub/compose.yml`, le port du relais sur l'interface WireGuard, à la
+   suite des autres (`deploy/epic-01/compose.yml` en donne le modèle) :
+
+   ```yaml
+       ports:
+         - "10.0.0.4:25601:25601"
+   ```
+
+3. Sur le frontal (le VPS), le renvoi du port TCP 25601 vers Epic‑01, et son ouverture dans le
+   pare-feu. Avec nginx, dans le bloc `stream` :
+
+   ```nginx
+   server {
+       listen 25601;
+       proxy_pass 10.0.0.4:25601;
+       proxy_connect_timeout 5s;
+       proxy_timeout 1h;
+   }
+   ```
+
+Puis `sudo systemctl restart epicube-hub` sur Epic‑01. Sans ces réglages, tout le reste fonctionne
+(annuaire, amis, bibliothèque de mods), mais une partie hébergée derrière une box reste
+injoignable. Le service est limité à 1 CPU et 512 Mio : à relever si beaucoup de parties passent
+par le relais.
+
 ## Validation
 
 Le compte rendu de validation est conservé sur le poste de déploiement, hors secrets.
