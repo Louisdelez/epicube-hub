@@ -75,6 +75,8 @@ jobs:
         shell: pwsh
         run: |
           cargo build --release --locked -p epicube-hub
+          # Un Windows neuf n'a pas le runtime Visual C++ : l'exécutable ne doit pas en dépendre.
+          if (Select-String -Path target\release\epicube-hub.exe -Pattern 'VCRUNTIME140' -SimpleMatch -Quiet) { throw "epicube-hub.exe dépend de VCRUNTIME140.dll" }
           New-Item -ItemType Directory -Force dist | Out-Null
           choco install innosetup --no-progress -y
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" packaging\windows\installer.iss

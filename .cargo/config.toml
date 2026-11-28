@@ -2,3 +2,8 @@
 # plutôt que dans le dossier personnel. Les versions distribuées ne sont pas concernées.
 [env]
 EPICUBE_HUB_DATA_DIR = { value = "data/client", relative = true }
+
+# Windows : le runtime Visual C++ est inclus dans les exécutables. Sans cela, ils demandent
+# VCRUNTIME140.dll, absent d'un Windows qui n'a jamais installé le redistribuable Microsoft.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
