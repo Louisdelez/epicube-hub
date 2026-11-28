@@ -7,3 +7,6 @@
 # Données locales : base PostgreSQL, fichiers du serveur, certificats, données de l'application
 /data
 /docker/initdb/*.sql
+
+# Schéma de préparation public et sans secrets
+!/docker/initdb/prepare-supabase.sql
