@@ -208,6 +208,54 @@ impl Api {
         Ok(())
     }
 
+    /// Amis du compte, avec leur présence, et demandes en attente.
+    pub async fn friends(&self) -> ApiResult<FriendList> {
+        self.ensure_fresh().await?;
+        Self::json(self.get("/api/friends").send().await?).await
+    }
+
+    /// Demande quelqu'un en ami par son pseudo ; renvoie son pseudo exact.
+    pub async fn ask_friend(&self, username: &str) -> ApiResult<String> {
+        self.ensure_fresh().await?;
+        let req = self.authed(self.http.post(format!("{}/api/friends", self.base))).json(&serde_json::json!({ "username": username }));
+        let v: serde_json::Value = Self::json(req.send().await?).await?;
+        Ok(v["username"].as_str().unwrap_or(username).to_string())
+    }
+
+    pub async fn accept_friend(&self, id: &str) -> ApiResult<()> {
+        self.ensure_fresh().await?;
+        Self::ok(self.authed(self.http.post(format!("{}/api/friends/{id}/accept", self.base))).send().await?).await?;
+        Ok(())
+    }
+
+    /// Retire un ami, refuse une demande ou en annule une.
+    pub async fn remove_friend(&self, id: &str) -> ApiResult<()> {
+        self.ensure_fresh().await?;
+        Self::ok(self.authed(self.http.delete(format!("{}/api/friends/{id}", self.base))).send().await?).await?;
+        Ok(())
+    }
+
+    /// Signe de vie : c'est ce qui nous fait apparaître « en ligne » chez nos amis.
+    pub async fn presence(&self, gone: bool) -> ApiResult<()> {
+        self.ensure_fresh().await?;
+        let req = self.authed(self.http.post(format!("{}/api/friends/presence", self.base))).json(&serde_json::json!({ "place": "hub", "gone": gone }));
+        Self::ok(req.send().await?).await?;
+        Ok(())
+    }
+
+    /// La conversation avec un ami, ou seulement ce qui est arrivé depuis le message `after`.
+    pub async fn messages(&self, id: &str, after: i64) -> ApiResult<Vec<ChatMessage>> {
+        self.ensure_fresh().await?;
+        Self::json(self.get(&format!("/api/friends/{id}/messages")).query(&[("after", after)]).send().await?).await
+    }
+
+    pub async fn send_message(&self, id: &str, body: &str) -> ApiResult<()> {
+        self.ensure_fresh().await?;
+        let req = self.authed(self.http.post(format!("{}/api/friends/{id}/messages", self.base))).json(&serde_json::json!({ "body": body }));
+        Self::ok(req.send().await?).await?;
+        Ok(())
+    }
+
     pub async fn add_to_library(&self, slug: &str) -> ApiResult<()> {
         self.ensure_fresh().await?;
         let url = format!("{}/api/library/{slug}", self.base);
@@ -332,4 +380,35 @@ impl Api {
             .query(&[("platform", current_platform())]);
         Self::ok(req.send().await?).await
     }
+}
+
+/// Un ami, tel que le serveur le décrit.
+#[derive(Clone, serde::Deserialize)]
+pub struct Friend {
+    pub id: String,
+    pub username: String,
+    #[serde(default)]
+    pub online: bool,
+    #[serde(default)]
+    pub status: String,
+    /// Messages de lui que l'on n'a pas encore lus.
+    #[serde(default)]
+    pub unread: i64,
+}
+
+#[derive(Clone, Default, serde::Deserialize)]
+pub struct FriendList {
+    #[serde(default)]
+    pub friends: Vec<Friend>,
+    #[serde(default)]
+    pub received: Vec<Friend>,
+    #[serde(default)]
+    pub sent: Vec<Friend>,
+}
+
+#[derive(Clone, serde::Deserialize)]
+pub struct ChatMessage {
+    pub id: i64,
+    pub mine: bool,
+    pub body: String,
 }

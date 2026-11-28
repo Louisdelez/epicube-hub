@@ -99,6 +99,20 @@ fn issue(key: &SigningKey, user_id: Uuid, name: &str, session_key: &str, expires
     format!("{signed}.{}", B64.encode(signature.to_bytes()))
 }
 
+/// Compte auquel appartient ce jeton de jeu, s'il est bien signé par nous et encore valide.
+pub fn verify(key: &SigningKey, token: &str) -> Option<Uuid> {
+    use ed25519_dalek::Verifier;
+    let (signed, signature) = token.trim().rsplit_once('.')?;
+    let (_, body) = signed.split_once('.')?;
+    let signature: [u8; 64] = B64.decode(signature).ok()?.try_into().ok()?;
+    key.verifying_key().verify(signed.as_bytes(), &ed25519_dalek::Signature::from_bytes(&signature)).ok()?;
+    let payload: serde_json::Value = serde_json::from_slice(&B64.decode(body).ok()?).ok()?;
+    if payload["exp"].as_i64()? < Utc::now().timestamp() {
+        return None;
+    }
+    payload["sub"].as_str()?.parse().ok()
+}
+
 /// Clé publique du service de comptes, à inscrire dans les jeux et leurs serveurs.
 pub async fn service_key(State(state): State<AppState>) -> Json<ServiceKeyResponse> {
     Json(ServiceKeyResponse {

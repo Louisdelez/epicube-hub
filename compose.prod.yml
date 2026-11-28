@@ -7,8 +7,9 @@
 
 services:
   server:
-    # Le serveur n'est plus exposé directement : tout passe par Caddy.
-    ports: !reset []
+    # Le site et l'API passent par Caddy ; seul le relais des parties reste exposé directement.
+    ports: !override
+      - "${RELAY_PORT:-25601}:25601"
 
   caddy:
     image: caddy:2-alpine

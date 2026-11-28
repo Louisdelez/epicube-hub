@@ -17,7 +17,7 @@ use epicube_hub_shared::{
 };
 
 use crate::{
-    api::{Api, ApiFail, ApiResult},
+    api::{Api, ApiFail, ApiResult, ChatMessage, Friend, FriendList},
     game_auth::{self, GameSession},
     config::{Installed, InstalledGame, Paths, Session, Settings},
     installer, report, VERSION,
@@ -32,6 +32,14 @@ const MUTED: Color32 = Color32::from_rgb(140, 140, 140);
 /// Couleur des actions principales : blanc, avec texte noir.
 const ACCENT: Color32 = Color32::from_rgb(245, 245, 245);
 const ON_ACCENT: Color32 = Color32::from_rgb(10, 10, 10);
+
+/// Largeur du panneau des amis.
+const FRIENDS_W: f32 = 300.0;
+/// Rythme des signes de vie, de la liste d'amis et de la conversation ouverte.
+const PRESENCE_EVERY: Duration = Duration::from_secs(30);
+const FRIENDS_EVERY: Duration = Duration::from_secs(15);
+const FRIENDS_OPEN_EVERY: Duration = Duration::from_secs(5);
+const CHAT_EVERY: Duration = Duration::from_secs(3);
 
 const CARD_W: f32 = 250.0;
 const SIDEBAR_W: f32 = 230.0;
@@ -64,6 +72,12 @@ enum Event {
     PasswordChanged(ApiResult<()>),
     UpdateProgress { done: u64, total: u64 },
     UpdateDone(Result<(), String>),
+    Friends(ApiResult<FriendList>),
+    /// Une demande d'ami a abouti : ce qu'il faut en dire.
+    FriendDone(Result<String, String>),
+    /// Messages de la conversation avec cet ami, arrivés depuis le dernier connu.
+    Messages { with: String, result: ApiResult<Vec<ChatMessage>> },
+    MessageSent(ApiResult<()>),
 }
 
 /// Envoie des événements à l'interface et la réveille pour qu'elle se redessine.
@@ -198,6 +212,19 @@ pub struct HubApp {
     update: UpdateState,
     /// Rapport en cours de rédaction.
     report: Option<ReportForm>,
+    /// Amis : le panneau, la liste, et la conversation ouverte.
+    friends_open: bool,
+    friends: FriendList,
+    friend_input: String,
+    friends_note: Option<String>,
+    chat_with: Option<Friend>,
+    chat: Vec<ChatMessage>,
+    chat_input: String,
+    last_friends: Instant,
+    last_presence: Instant,
+    last_chat: Instant,
+    /// Aide au développement : ami dont la conversation s'ouvre au démarrage.
+    demo_chat: Option<String>,
 }
 
 impl HubApp {
@@ -252,6 +279,18 @@ impl HubApp {
             notice: None,
             update: UpdateState::None,
             report: None,
+            // Aide au développement : EPICUBE_HUB_OUVRIR=amis ouvre le panneau des amis au démarrage.
+            friends_open: std::env::var("EPICUBE_HUB_OUVRIR").is_ok_and(|v| v.starts_with("amis")),
+            demo_chat: std::env::var("EPICUBE_HUB_OUVRIR").ok().and_then(|v| v.strip_prefix("amis:").map(str::to_string)),
+            friends: FriendList::default(),
+            friend_input: String::new(),
+            friends_note: None,
+            chat_with: None,
+            chat: Vec::new(),
+            chat_input: String::new(),
+            last_friends: Instant::now() - FRIENDS_EVERY,
+            last_presence: Instant::now() - PRESENCE_EVERY,
+            last_chat: Instant::now(),
         };
 
         app.check_hub_update();
@@ -324,8 +363,254 @@ impl HubApp {
         }
     }
 
+    fn refresh_friends(&mut self) {
+        self.last_friends = Instant::now();
+        let api = self.api.clone();
+        self.backend.spawn(async move { Event::Friends(api.friends().await) });
+    }
+
+    /// Lance une demande au sujet d'un ami, puis relit la liste ; `done` est ce qu'on en dira.
+    fn friend_action<F>(&mut self, done: String, action: impl FnOnce(Api) -> F + Send + 'static)
+    where
+        F: Future<Output = ApiResult<()>> + Send,
+    {
+        let api = self.api.clone();
+        self.backend.spawn(async move { Event::FriendDone(action(api).await.map(|_| done).map_err(|e| e.message)) });
+    }
+
+    fn ask_friend(&mut self) {
+        let name = self.friend_input.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        self.friend_input.clear();
+        let api = self.api.clone();
+        self.backend.spawn(async move { Event::FriendDone(api.ask_friend(&name).await.map(|n| format!("Demande envoyée à {n}.")).map_err(|e| e.message)) });
+    }
+
+    fn open_chat(&mut self, friend: &Friend) {
+        self.chat_with = Some(friend.clone());
+        self.chat.clear();
+        self.chat_input.clear();
+        self.poll_chat();
+    }
+
+    /// Demande ce qui est arrivé dans la conversation ouverte depuis le dernier message connu.
+    fn poll_chat(&mut self) {
+        let Some(friend) = &self.chat_with else { return };
+        self.last_chat = Instant::now();
+        let (api, id, after) = (self.api.clone(), friend.id.clone(), self.chat.last().map_or(0, |m| m.id));
+        self.backend.spawn(async move {
+            let result = api.messages(&id, after).await;
+            Event::Messages { with: id, result }
+        });
+    }
+
+    fn send_chat(&mut self) {
+        let (Some(friend), body) = (&self.chat_with, self.chat_input.trim().to_string()) else { return };
+        if body.is_empty() {
+            return;
+        }
+        self.chat_input.clear();
+        let (api, id) = (self.api.clone(), friend.id.clone());
+        self.backend.spawn(async move { Event::MessageSent(api.send_message(&id, &body).await) });
+    }
+
+    /// Le panneau des amis, à droite : la liste, ou la conversation ouverte.
+    fn friends_panel(&mut self, ui: &mut egui::Ui) {
+        if !self.friends_open {
+            return;
+        }
+        egui::Panel::right("friends")
+            .exact_size(FRIENDS_W)
+            .resizable(false)
+            .frame(Frame::new().fill(SURFACE).inner_margin(Margin::symmetric(16, 18)))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+                if self.chat_with.is_some() {
+                    self.chat_view(ui);
+                } else {
+                    self.friends_view(ui);
+                }
+            });
+    }
+
+    fn friends_view(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Amis").size(18.0).strong().color(TEXT));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(Button::new(RichText::new("Fermer").color(MUTED)).frame(false)).clicked() {
+                    self.friends_open = false;
+                }
+            });
+        });
+        ui.add_space(6.0);
+        // Ajouter un ami par son pseudo.
+        ui.horizontal(|ui| {
+            let field = ui.add(TextEdit::singleline(&mut self.friend_input).hint_text(RichText::new("Pseudo d'un ami").color(MUTED)).desired_width(170.0).margin(Margin::symmetric(10, 8)));
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if action_button(ui, "Ajouter", ACCENT, ON_ACCENT, egui::vec2(76.0, 34.0), true).clicked() || enter {
+                self.ask_friend();
+            }
+        });
+        if let Some(note) = &self.friends_note {
+            ui.label(RichText::new(note).small().color(MUTED));
+        }
+        ui.add_space(8.0);
+        let list = self.friends.clone();
+        let mut open: Option<Friend> = None;
+        // (compte, accepter ?) ; accepter = None : retirer, refuser ou annuler.
+        let mut decided: Option<(Friend, bool)> = None;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            if !list.received.is_empty() {
+                section(ui, &format!("Demandes reçues ({})", list.received.len()));
+                for f in &list.received {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&f.username).color(TEXT));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.add(Button::new(RichText::new("Refuser").color(MUTED)).frame(false)).clicked() {
+                                decided = Some((f.clone(), false));
+                            }
+                            if ui.add(Button::new(RichText::new("Accepter").color(TEXT))).clicked() {
+                                decided = Some((f.clone(), true));
+                            }
+                        });
+                    });
+                }
+                ui.add_space(8.0);
+            }
+            let online = list.friends.iter().filter(|f| f.online).count();
+            section(ui, &format!("Mes amis ({online} en ligne sur {})", list.friends.len()));
+            if list.friends.is_empty() {
+                ui.label(RichText::new("Ajoutez un ami par son pseudo : il verra votre demande dans Epicube Hub ou dans le jeu.").small().color(MUTED));
+            }
+            for f in &list.friends {
+                let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 44.0), Sense::click());
+                let hovered = response.hovered();
+                if hovered {
+                    ui.painter().rect_filled(rect, CornerRadius::same(RADIUS), RAISED);
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                // Pastille : pleine en ligne, creuse hors ligne.
+                let dot = egui::pos2(rect.left() + 14.0, rect.center().y);
+                if f.online {
+                    ui.painter().circle_filled(dot, 5.0, ACCENT);
+                } else {
+                    ui.painter().circle_stroke(dot, 4.5, Stroke::new(1.5, MUTED));
+                }
+                ui.painter().text(egui::pos2(rect.left() + 30.0, rect.top() + 7.0), Align2::LEFT_TOP, &f.username, egui::FontId::proportional(14.5), TEXT);
+                ui.painter().text(egui::pos2(rect.left() + 30.0, rect.top() + 25.0), Align2::LEFT_TOP, &f.status, egui::FontId::proportional(11.5), MUTED);
+                if f.unread > 0 {
+                    // Messages non lus : un rond blanc avec leur nombre.
+                    let at = egui::pos2(rect.right() - 18.0, rect.center().y);
+                    ui.painter().circle_filled(at, 10.0, ACCENT);
+                    ui.painter().text(at, Align2::CENTER_CENTER, f.unread.min(99).to_string(), egui::FontId::proportional(11.5), ON_ACCENT);
+                }
+                if response.clicked() {
+                    open = Some(f.clone());
+                }
+            }
+            if !list.sent.is_empty() {
+                ui.add_space(8.0);
+                section(ui, &format!("Demandes envoyées ({})", list.sent.len()));
+                for f in &list.sent {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&f.username).color(MUTED));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.add(Button::new(RichText::new("Annuler").color(MUTED)).frame(false)).clicked() {
+                                decided = Some((f.clone(), false));
+                            }
+                        });
+                    });
+                }
+            }
+        });
+        if let Some(f) = open {
+            self.open_chat(&f);
+        }
+        if let Some((f, accept)) = decided {
+            let id = f.id.clone();
+            if accept {
+                self.friend_action(format!("{} est maintenant votre ami.", f.username), move |api| async move { api.accept_friend(&id).await });
+            } else {
+                self.friend_action(format!("{} : retiré.", f.username), move |api| async move { api.remove_friend(&id).await });
+            }
+        }
+    }
+
+    fn chat_view(&mut self, ui: &mut egui::Ui) {
+        let Some(friend) = self.chat_with.clone() else { return };
+        // L'état de l'ami suit la liste, qui se rafraîchit toute seule.
+        let status = self.friends.friends.iter().find(|f| f.id == friend.id).map_or(friend.status.clone(), |f| f.status.clone());
+        let mut back = false;
+        let mut removed = false;
+        ui.horizontal(|ui| {
+            if ui.add(Button::new(RichText::new("< Amis").color(MUTED)).frame(false)).clicked() {
+                back = true;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(Button::new(RichText::new("Retirer").small().color(MUTED)).frame(false)).on_hover_text("Retirer de mes amis").clicked() {
+                    removed = true;
+                }
+            });
+        });
+        ui.label(RichText::new(&friend.username).size(18.0).strong().color(TEXT));
+        ui.label(RichText::new(status).small().color(MUTED));
+        ui.add_space(4.0);
+        // La saisie reste en bas ; les messages occupent le reste.
+        let mut send = false;
+        egui::Panel::bottom("chat_input").frame(Frame::new().fill(SURFACE).inner_margin(Margin { left: 0, right: 0, top: 8, bottom: 0 })).show_separator_line(false).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let field = ui.add(TextEdit::singleline(&mut self.chat_input).hint_text(RichText::new("Écrire un message").color(MUTED)).desired_width(ui.available_width() - 84.0).margin(Margin::symmetric(10, 8)));
+                if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    send = true;
+                    field.request_focus();
+                }
+                if action_button(ui, "Envoyer", ACCENT, ON_ACCENT, egui::vec2(76.0, 34.0), true).clicked() {
+                    send = true;
+                }
+            });
+        });
+        egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+            if self.chat.is_empty() {
+                ui.label(RichText::new("Aucun message pour le moment.").small().color(MUTED));
+            }
+            for m in &self.chat {
+                // Les miens à droite, en clair ; les siens à gauche.
+                let layout = if m.mine { Layout::right_to_left(Align::Min) } else { Layout::left_to_right(Align::Min) };
+                ui.with_layout(layout, |ui| {
+                    let (fill, color) = if m.mine { (ACCENT, ON_ACCENT) } else { (RAISED, TEXT) };
+                    Frame::new().fill(fill).corner_radius(CornerRadius::same(RADIUS)).inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
+                        ui.set_max_width(FRIENDS_W - 90.0);
+                        ui.add(Label::new(RichText::new(&m.body).color(color)).wrap());
+                    });
+                });
+            }
+        });
+        if send {
+            self.send_chat();
+        }
+        if back {
+            self.chat_with = None;
+            self.refresh_friends();
+        }
+        if removed {
+            let id = friend.id.clone();
+            self.chat_with = None;
+            self.friend_action(format!("{} : retiré.", friend.username), move |api| async move { api.remove_friend(&id).await });
+        }
+    }
+
     fn logout(&mut self, message: Option<String>) {
         let api=self.api.disconnect();
+        // On n'est plus en ligne pour ses amis.
+        let gone = self.api.clone();
+        self.backend.rt.spawn(async move { let _ = gone.presence(true).await; });
+        self.friends_open = false;
+        self.friends = FriendList::default();
+        self.chat_with = None;
+        self.chat.clear();
         self.backend.rt.spawn(async move { let _=api.logout().await; });
         Session::default().save(&self.paths);
         game_auth::forget(&self.paths);
@@ -589,6 +874,34 @@ impl HubApp {
     fn handle_events(&mut self) {
         while let Ok(event) = self.rx.try_recv() {
             match event {
+                Event::Friends(Ok(list)) => {
+                    self.friends = list;
+                    // Aide au développement : EPICUBE_HUB_OUVRIR=amis:Pseudo ouvre la conversation avec cet ami.
+                    if let Some(name) = self.demo_chat.take() {
+                        match self.friends.friends.iter().find(|f| f.username == name).cloned() {
+                            Some(f) => self.open_chat(&f),
+                            None => self.demo_chat = Some(name),
+                        }
+                    }
+                }
+                Event::Friends(Err(_)) => {}
+                Event::FriendDone(result) => {
+                    self.friends_note = Some(result.unwrap_or_else(|e| e));
+                    self.refresh_friends();
+                }
+                Event::Messages { with, result } => {
+                    // Une réponse arrivée après qu'on a changé de conversation ne compte plus.
+                    if let (Ok(new), true) = (result, self.chat_with.as_ref().is_some_and(|f| f.id == with)) {
+                        let last = self.chat.last().map_or(0, |m| m.id);
+                        self.chat.extend(new.into_iter().filter(|m| m.id > last));
+                    }
+                }
+                Event::MessageSent(result) => {
+                    if let Err(e) = result {
+                        self.notice = Some(e.message);
+                    }
+                    self.poll_chat();
+                }
                 Event::Session(Ok(user)) => {
                     self.user = Some(user);
                     self.screen = Screen::Library;
@@ -999,6 +1312,7 @@ impl HubApp {
         let games = self.games.clone();
 
         self.sidebar(ui, &games);
+        self.friends_panel(ui);
 
         // Barre du haut : recherche à gauche, profil à droite.
         egui::Panel::top("top_bar")
@@ -1038,6 +1352,18 @@ impl HubApp {
                                     ui.close();
                                 }
                             });
+                        });
+                        // Amis : le bouton ouvre le panneau ; il porte le nombre de messages et de demandes en attente.
+                        let waiting = self.friends.friends.iter().map(|f| f.unread).sum::<i64>() + self.friends.received.len() as i64;
+                        let label = if waiting > 0 { format!("Amis ({waiting})") } else { "Amis".to_string() };
+                        ui.scope(|ui| {
+                            ui.spacing_mut().button_padding = egui::vec2(12.0, 9.0);
+                            if ui.add(Button::new(RichText::new(label).color(TEXT))).clicked() {
+                                self.friends_open = !self.friends_open;
+                                if self.friends_open {
+                                    self.refresh_friends();
+                                }
+                            }
                         });
                         // Avatar : initiale du nom d'utilisateur.
                         let (rect, _) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), Sense::hover());
@@ -1766,6 +2092,24 @@ impl eframe::App for HubApp {
             self.check_hub_update();
         }
         ctx.request_repaint_after(HUB_CHECK_EVERY);
+        // Amis : signe de vie, liste (plus souvent quand le panneau est ouvert), conversation ouverte.
+        if matches!(self.screen, Screen::Library) {
+            if self.last_presence.elapsed() >= PRESENCE_EVERY {
+                self.last_presence = Instant::now();
+                let api = self.api.clone();
+                self.backend.rt.spawn(async move {
+                    let _ = api.presence(false).await;
+                });
+            }
+            let every = if self.friends_open { FRIENDS_OPEN_EVERY } else { FRIENDS_EVERY };
+            if self.last_friends.elapsed() >= every {
+                self.refresh_friends();
+            }
+            if self.friends_open && self.chat_with.is_some() && self.last_chat.elapsed() >= CHAT_EVERY {
+                self.poll_chat();
+            }
+            ctx.request_repaint_after(if self.friends_open { CHAT_EVERY } else { FRIENDS_EVERY });
+        }
         // Actualisation périodique : c'est ce qui fait apparaître les mises à jour.
         if matches!(self.screen, Screen::Library) {
             if self.last_refresh.elapsed() >= REFRESH_EVERY {

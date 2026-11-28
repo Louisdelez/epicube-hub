@@ -3,11 +3,14 @@
 mod admin;
 mod auth;
 mod error;
+mod friends;
 mod game_tokens;
 mod games;
 mod github;
 mod mods;
+mod relay;
 mod reports;
+mod servers;
 mod web;
 
 use std::{path::PathBuf, sync::Arc};
@@ -32,6 +35,12 @@ pub struct AppState {
     pub http: reqwest::Client,
     /// Jeton GitHub facultatif (dépôts privés, limite de requêtes plus haute).
     pub github_token: Option<Arc<str>>,
+    /// Annuaire des parties en ligne.
+    pub servers: Arc<servers::Directory>,
+    /// Qui est en ligne, et où.
+    pub presence: Arc<friends::Presence>,
+    /// Relais des parties hébergées chez les joueurs.
+    pub relay: Arc<relay::Relay>,
 }
 
 fn env(name: &str) -> anyhow::Result<String> {
@@ -78,6 +87,22 @@ async fn main() -> anyhow::Result<()> {
         game_tokens::public_key_text(&account_key)
     );
 
+    // Relais des parties : RELAY_ADDR est l'adresse d'écoute (vide : pas de relais), RELAY_PUBLIC
+    // celle que les joueurs composent (« epicube.ch:25601 »).
+    let relay_addr = std::env::var("RELAY_ADDR").unwrap_or("0.0.0.0:25601".into()).trim().to_string();
+    let relay_public = std::env::var("RELAY_PUBLIC").ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty() && !relay_addr.is_empty());
+    let relay = Arc::new(relay::Relay::new(relay_public));
+    if relay.public.is_some() {
+        let (relay, addr) = (relay.clone(), relay_addr);
+        tokio::spawn(async move {
+            if let Err(e) = relay::serve(relay, addr).await {
+                tracing::error!("relais des parties arrêté : {e:#}");
+            }
+        });
+    } else {
+        tracing::warn!("RELAY_PUBLIC absent : pas de relais, les parties hébergées derrière une box ne seront pas joignables");
+    }
+
     let state = AppState {
         db,
         auth,
@@ -87,6 +112,9 @@ async fn main() -> anyhow::Result<()> {
         http: reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(10))
             .build()?,
+        servers: Arc::new(servers::Directory::default()),
+        presence: Arc::new(friends::Presence::default()),
+        relay,
         github_token: std::env::var("GITHUB_TOKEN")
             .ok()
             .filter(|t| !t.trim().is_empty())
@@ -145,6 +173,13 @@ async fn main() -> anyhow::Result<()> {
             post(games::add_to_library).delete(games::remove_from_library),
         )
         .route("/api/games/{slug}/download", get(games::download_game))
+        .route("/api/friends", get(friends::list).post(friends::ask))
+        .route("/api/friends/{id}", delete(friends::remove))
+        .route("/api/friends/{id}/accept", post(friends::accept))
+        .route("/api/friends/presence", post(friends::presence))
+        .route("/api/friends/{id}/messages", get(friends::conversation).post(friends::send))
+        .route("/api/games/{slug}/servers", get(servers::list).post(servers::announce))
+        .route("/api/games/{slug}/servers/{id}", axum::routing::put(servers::heartbeat).delete(servers::remove))
         .route("/api/games/{slug}/mods", get(mods::list))
         .route("/api/games/{slug}/mods/{id}/download", get(mods::download))
         .route("/api/reports", post(reports::create))
@@ -157,6 +192,7 @@ async fn main() -> anyhow::Result<()> {
 
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
     tracing::info!("serveur à l'écoute sur http://{bind_addr}");
-    axum::serve(listener, app).await?;
+    // L'adresse de celui qui parle sert à l'annuaire des parties.
+    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
     Ok(())
 }

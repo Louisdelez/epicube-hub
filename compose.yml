@@ -13,10 +13,14 @@ services:
       GITHUB_SYNC_SECONDS: ${GITHUB_SYNC_SECONDS:-300}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       HUB_GITHUB_REPO: ${HUB_GITHUB_REPO:-Louisdelez/epicube-hub}
+      # Relais des parties hébergées chez les joueurs : adresse que les joueurs composent.
+      RELAY_PUBLIC: ${RELAY_PUBLIC:-}
     volumes:
       - ./data/storage:/data/storage
     ports:
       - "127.0.0.1:${HUB_PORT:-8080}:8080"
+      # Le relais des parties doit être joignable depuis Internet.
+      - "${RELAY_PORT:-25601}:25601"
     networks: [default, supabase]
 networks:
   supabase:

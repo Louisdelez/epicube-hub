@@ -35,6 +35,10 @@ l'écran de connexion (« Réglages du serveur »).
 - **Un seul compte partout** : le même compte dans l'application, sur le site et dans les jeux,
   qui sont connectés automatiquement au lancement. Identités, mots de passe, confirmations et sessions gérés par Supabase Auth.
 - **Bibliothèque de mods** : les mods publiés pour un jeu s'installent depuis le jeu lui-même.
+- **Parties en ligne** : la liste de toutes les parties d'un jeu, un relais pour celles hébergées chez
+  les joueurs (aucun port à ouvrir).
+- **Amis** : une seule liste d'amis pour l'application et les jeux, avec demandes, présence en
+  ligne et messages ; les amis rejoignent les parties privées.
 - **Site web** : téléchargement de l'application, connexion et gestion du compte.
 - **Mise à jour automatique de l'application** : chaque nouvelle release GitHub s'installe
   toute seule chez les joueurs.
@@ -65,6 +69,7 @@ schéma PostgreSQL `epicube_hub`, et les archives de jeux dans `data/storage/`. 
 - [Installer le serveur sans Docker](docs/serveur.md)
 - [Publier un jeu et le synchroniser avec GitHub](docs/publier-un-jeu.md)
 - [Un seul compte, partout : brancher un jeu](docs/comptes.md)
+- [Parties en ligne, relais et amis](docs/parties.md)
 - [Rapports de plantage et de problème](docs/rapports.md)
 - [Développement, architecture et publication d'une version](docs/developpement.md)
 
