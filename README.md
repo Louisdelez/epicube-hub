@@ -64,6 +64,7 @@ schéma PostgreSQL `epicube_hub`, et les archives de jeux dans `data/storage/`. 
 - [Installer le serveur sans Docker](docs/serveur.md)
 - [Publier un jeu et le synchroniser avec GitHub](docs/publier-un-jeu.md)
 - [Un seul compte, partout : brancher un jeu](docs/comptes.md)
+- [Rapports de plantage et de problème](docs/rapports.md)
 - [Développement, architecture et publication d'une version](docs/developpement.md)
 
 ## Organisation du projet

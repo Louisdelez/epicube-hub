@@ -13,13 +13,14 @@ use eframe::egui::{
 };
 use epicube_hub_shared::{
     AuthResponse, GameInfo, GameVersionInfo, HubRelease, LoginRequest, RegisterRequest, User,
+    REPORT_CRASH, REPORT_MESSAGE_MAX, REPORT_PROBLEM,
 };
 
 use crate::{
     api::{Api, ApiFail, ApiResult},
     game_auth::{self, GameSession},
     config::{Installed, InstalledGame, Paths, Session, Settings},
-    installer, VERSION,
+    installer, report, VERSION,
 };
 
 const BG: Color32 = Color32::from_rgb(10, 10, 10);
@@ -56,7 +57,8 @@ enum Event {
     Uninstalled { slug: String, result: Result<(), String> },
     /// La session de jeu est prête (ou indisponible) : on peut lancer le jeu.
     GameReady { slug: String, session: Option<GameSession> },
-    GameExited { slug: String },
+    GameExited { slug: String, ended: report::Ended },
+    ReportSent(ApiResult<()>),
     HubLatest(Option<HubRelease>),
     LibraryChanged(ApiResult<()>),
     PasswordChanged(ApiResult<()>),
@@ -138,6 +140,20 @@ struct PwForm {
     message: Option<(bool, String)>,
 }
 
+/// Fenêtre d'envoi d'un rapport : après un plantage, ou à la demande du joueur.
+struct ReportForm {
+    slug: String,
+    version: String,
+    /// `REPORT_CRASH` ou `REPORT_PROBLEM`.
+    kind: &'static str,
+    ended: report::Ended,
+    message: String,
+    /// Le joueur a déplié le détail de ce qui sera envoyé.
+    details: bool,
+    busy: bool,
+    error: Option<String>,
+}
+
 enum Op {
     Downloading { done: u64, total: u64 },
     Extracting,
@@ -180,6 +196,8 @@ pub struct HubApp {
     uninstall_wipe: bool,
     notice: Option<String>,
     update: UpdateState,
+    /// Rapport en cours de rédaction.
+    report: Option<ReportForm>,
 }
 
 impl HubApp {
@@ -233,6 +251,7 @@ impl HubApp {
             uninstall_wipe: false,
             notice: None,
             update: UpdateState::None,
+            report: None,
         };
 
         app.check_hub_update();
@@ -468,9 +487,11 @@ impl HubApp {
                         .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                 }
                 let (emitter, slug) = (self.backend.emitter.clone(), slug.to_string());
+                let (paths, game, started) = (self.paths.clone(), game.clone(), std::time::SystemTime::now());
                 std::thread::spawn(move || {
-                    let _ = child.wait();
-                    emitter.emit(Event::GameExited { slug });
+                    let status = child.wait().ok();
+                    let ended = report::collect(&paths, &slug, &game, started, status);
+                    emitter.emit(Event::GameExited { slug, ended });
                 });
             }
             Err(e) => {
@@ -478,6 +499,50 @@ impl HubApp {
                 self.notice = Some(format!("{e:#}"));
             }
         }
+    }
+
+    fn open_report(&mut self, slug: &str, kind: &'static str, ended: report::Ended) {
+        let Some(game) = self.installed.games.get(slug) else {
+            return;
+        };
+        self.report = Some(ReportForm {
+            slug: slug.to_string(),
+            version: game.version.clone(),
+            kind,
+            ended,
+            message: String::new(),
+            details: false,
+            busy: false,
+            error: None,
+        });
+    }
+
+    /// Le joueur signale lui-même un problème : on joint ce qu'on sait de sa dernière partie.
+    fn report_problem(&mut self, slug: &str) {
+        let Some(game) = self.installed.games.get(slug) else {
+            return;
+        };
+        let ended = report::last_run(&self.paths, slug, game);
+        self.open_report(slug, REPORT_PROBLEM, ended);
+    }
+
+    fn submit_report(&mut self) {
+        let Some(form) = &mut self.report else {
+            return;
+        };
+        if form.busy {
+            return;
+        }
+        if form.kind == REPORT_PROBLEM && form.message.trim().is_empty() {
+            form.error = Some("Décrivez le problème en quelques mots.".into());
+            return;
+        }
+        form.busy = true;
+        form.error = None;
+        let request = report::build(&form.slug, &form.version, form.kind, &form.ended, &form.message);
+        let api = self.api.clone();
+        self.backend
+            .spawn(async move { Event::ReportSent(api.send_report(&request).await) });
     }
 
     /// Installe la nouvelle version d'Epicube Hub sans rien demander, quand c'est possible
@@ -610,9 +675,32 @@ impl HubApp {
                     }
                 }
                 Event::GameReady { slug, session } => self.launch(&slug, session),
-                Event::GameExited { slug } => {
+                Event::GameExited { slug, ended } => {
                     self.running.remove(&slug);
+                    // Le jeu s'est arrêté tout seul : on propose d'envoyer un rapport.
+                    if ended.failed && self.report.is_none() {
+                        self.open_report(&slug, REPORT_CRASH, ended);
+                        let ctx = &self.backend.emitter.ctx;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
                 }
+                Event::ReportSent(result) => match result {
+                    Ok(()) => {
+                        self.report = None;
+                        self.notice = Some("Rapport envoyé. Merci !".into());
+                    }
+                    Err(ApiFail { unauthorized: true, .. }) => {
+                        self.report = None;
+                        self.logout(Some("Votre session a expiré, reconnectez-vous.".into()));
+                    }
+                    Err(e) => {
+                        if let Some(form) = &mut self.report {
+                            form.busy = false;
+                            form.error = Some(e.message);
+                        }
+                    }
+                },
                 Event::LibraryChanged(result) => {
                     match result {
                         Err(ApiFail { unauthorized: true, .. }) => {
@@ -985,6 +1073,7 @@ impl HubApp {
         let ctx = ui.ctx().clone();
         self.details_modal(&ctx, &games);
         self.uninstall_modal(&ctx, &games);
+        self.report_modal(&ctx, &games);
         self.toast(&ctx);
 
         if logout {
@@ -1435,7 +1524,8 @@ impl HubApp {
         let (color, status) = self.status(game);
         let in_library = self.in_library(game);
         let slug = game.slug.clone();
-        let (mut close, mut obtain) = (false, false);
+        let (mut close, mut obtain, mut report) = (false, false, false);
+        let can_report = self.installed.games.contains_key(&slug);
         let modal = egui::Modal::new(egui::Id::unique("game_details"))
             .frame(modal_frame())
             .show(ctx, |ui| {
@@ -1472,10 +1562,22 @@ impl HubApp {
                     {
                         obtain = true;
                     }
+                    if can_report {
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            report = ui
+                                .link(RichText::new("Signaler un problème").color(MUTED))
+                                .clicked();
+                        });
+                    }
                 });
             });
         if obtain {
             self.add_to_library(&slug);
+        }
+        if report {
+            self.selected = None;
+            self.report_problem(&slug);
+            return;
         }
         if close || modal.should_close() {
             self.selected = None;
@@ -1532,6 +1634,98 @@ impl HubApp {
             self.uninstall(&slug, self.uninstall_wipe);
         } else if cancel || modal.should_close() {
             self.confirm_uninstall = None;
+        }
+    }
+
+    /// Envoi d'un rapport : rien ne part sans que le joueur l'ait demandé, et il voit ce qui part.
+    fn report_modal(&mut self, ctx: &egui::Context, games: &[GameInfo]) {
+        let Some(form) = &mut self.report else {
+            return;
+        };
+        let name = games
+            .iter()
+            .find(|g| g.slug == form.slug)
+            .map_or_else(|| form.slug.clone(), |g| g.name.clone());
+        let crash = form.kind == REPORT_CRASH;
+        let (mut cancel, mut send) = (false, false);
+        let modal = egui::Modal::new(egui::Id::unique("report"))
+            .frame(modal_frame())
+            .show(ctx, |ui| {
+                ui.set_width(480.0);
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                let title = if crash {
+                    format!("{name} s'est arrêté")
+                } else {
+                    format!("Signaler un problème avec {name}")
+                };
+                ui.label(RichText::new(title).size(20.0).strong().color(TEXT));
+                let intro = if crash {
+                    "Le jeu s'est fermé de façon inattendue. Vous pouvez envoyer un rapport pour aider à corriger le problème."
+                } else {
+                    "Décrivez ce qui ne va pas. Le rapport est envoyé avec la version du jeu et de votre système."
+                };
+                ui.label(RichText::new(intro).color(MUTED));
+                ui.add_space(4.0);
+                let hint = if crash { "Que faisiez-vous juste avant ? (facultatif)" } else { "Que se passe-t-il ?" };
+                ui.add(
+                    TextEdit::multiline(&mut form.message)
+                        .hint_text(hint)
+                        .char_limit(REPORT_MESSAGE_MAX / 4)
+                        .desired_rows(4)
+                        .desired_width(f32::INFINITY),
+                );
+
+                let attached = !form.ended.crash.trim().is_empty() || !form.ended.log.trim().is_empty();
+                if attached {
+                    let label = if form.details { "Masquer ce qui sera envoyé" } else { "Voir ce qui sera envoyé" };
+                    if ui.link(RichText::new(label).small().color(MUTED)).clicked() {
+                        form.details = !form.details;
+                    }
+                    if form.details {
+                        // Exactement ce qui part : les pièces jointes telles que le rapport les rogne.
+                        let sent = report::build(&form.slug, &form.version, form.kind, &form.ended, &form.message);
+                        let mut text = format!(
+                            "{} {} · Epicube Hub {} · {} {}",
+                            sent.game, sent.game_version, sent.hub_version, sent.platform, sent.arch
+                        );
+                        if !sent.exit_code.is_empty() {
+                            text.push_str(&format!(" · code de fin {}", sent.exit_code));
+                        }
+                        if !sent.crash.is_empty() {
+                            text.push_str(&format!("\n\n— Rapport du jeu —\n{}", sent.crash));
+                        }
+                        if !sent.log.is_empty() {
+                            text.push_str(&format!("\n\n— Journal de la partie —\n{}", sent.log));
+                        }
+                        Frame::new().fill(BG).inner_margin(Margin::same(10)).show(ui, |ui| {
+                            egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.add(Label::new(RichText::new(text).small().monospace().color(MUTED)).wrap());
+                            });
+                        });
+                    }
+                    ui.label(
+                        RichText::new("Le rapport contient ce que le jeu a écrit pendant la partie ; des noms de dossiers de cet ordinateur peuvent y figurer.")
+                            .small()
+                            .color(MUTED),
+                    );
+                }
+                if let Some(error) = &form.error {
+                    ui.label(RichText::new(error).color(Color32::from_rgb(235, 110, 110)));
+                }
+                ui.add_space(10.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let size = egui::vec2(140.0, 38.0);
+                    let label = if form.busy { "Envoi…" } else { "Envoyer" };
+                    send = action_button(ui, label, ACCENT, ON_ACCENT, size, !form.busy).clicked();
+                    cancel = action_button(ui, "Ne pas envoyer", RAISED, TEXT, size, !form.busy).clicked();
+                });
+            });
+        let busy = form.busy;
+        if send {
+            self.submit_report();
+        } else if cancel || (modal.should_close() && !busy) {
+            self.report = None;
         }
     }
 

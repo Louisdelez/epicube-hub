@@ -25,8 +25,14 @@ impl Paths {
                     .map(|d| d.data_dir().to_path_buf())
             })
             .unwrap_or_else(|| PathBuf::from("epicube-hub-data"));
+        Self::at(root)
+    }
+
+    /// Dossier de données choisi explicitement.
+    pub fn at(root: PathBuf) -> Self {
         let paths = Self { root };
         let _ = fs::create_dir_all(paths.games_dir());
+        let _ = fs::create_dir_all(paths.logs_dir());
         let _ = fs::create_dir_all(paths.downloads_dir());
         paths
     }
@@ -39,6 +45,13 @@ impl Paths {
     }
     pub fn downloads_dir(&self) -> PathBuf {
         self.root.join("downloads")
+    }
+    fn logs_dir(&self) -> PathBuf {
+        self.root.join("logs")
+    }
+    /// Sortie du jeu pendant sa dernière partie (remplacée à chaque lancement).
+    pub fn game_log_file(&self, slug: &str) -> PathBuf {
+        self.logs_dir().join(format!("{slug}.log"))
     }
     fn settings_file(&self) -> PathBuf {
         self.root.join("settings.json")

@@ -6,6 +6,7 @@ mod error;
 mod game_tokens;
 mod games;
 mod github;
+mod reports;
 mod web;
 
 use std::{path::PathBuf, sync::Arc};
@@ -114,6 +115,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/games/{slug}/versions", post(admin::upload_game_version))
         .route("/games/{slug}/github", post(admin::link_github))
         .route("/hub", post(admin::upload_hub))
+        .route("/reports", get(reports::list))
+        .route("/reports/{id}", get(reports::show).delete(reports::delete))
+        .route("/reports/{id}/status", post(reports::set_status))
         // Les archives de jeux peuvent être volumineuses : pas de limite de taille ici.
         .layer(DefaultBodyLimit::disable());
 
@@ -138,6 +142,7 @@ async fn main() -> anyhow::Result<()> {
             post(games::add_to_library).delete(games::remove_from_library),
         )
         .route("/api/games/{slug}/download", get(games::download_game))
+        .route("/api/reports", post(reports::create))
         .route("/api/hub/latest", get(games::hub_latest))
         .route("/api/hub/download", get(games::hub_download))
         .nest("/api/admin", admin_routes)

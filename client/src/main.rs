@@ -7,6 +7,7 @@ mod config;
 mod server_defaults;
 mod game_auth;
 mod installer;
+mod report;
 
 use eframe::egui;
 

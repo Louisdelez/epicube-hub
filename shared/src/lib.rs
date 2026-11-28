@@ -152,6 +152,86 @@ pub struct HubRelease {
     pub download_url: Option<String>,
 }
 
+// ---------- Rapports ----------
+
+/// Le jeu s'est arrêté tout seul.
+pub const REPORT_CRASH: &str = "crash";
+/// Le joueur signale un problème de lui-même.
+pub const REPORT_PROBLEM: &str = "probleme";
+pub const REPORT_KINDS: [&str; 2] = [REPORT_CRASH, REPORT_PROBLEM];
+
+pub const REPORT_OPEN: &str = "ouvert";
+pub const REPORT_CLOSED: &str = "traite";
+pub const REPORT_STATUSES: [&str; 2] = [REPORT_OPEN, REPORT_CLOSED];
+
+/// Tailles maximales acceptées par le serveur, en octets.
+pub const REPORT_MESSAGE_MAX: usize = 4_000;
+pub const REPORT_CRASH_MAX: usize = 32_000;
+pub const REPORT_LOG_MAX: usize = 32_000;
+/// Taille maximale d'un rapport envoyé par l'application, une fois en JSON : le frontal du
+/// serveur refuse les requêtes ordinaires de plus de 32 Kio.
+pub const REPORT_BODY_MAX: usize = 28_000;
+
+/// Fichier où un jeu note la raison d'un arrêt anormal, à côté de son exécutable.
+/// Epicube Hub le joint au rapport s'il a été écrit pendant la partie.
+pub const CRASH_FILE: &str = "plantage.txt";
+
+/// Rapport envoyé par l'application après un plantage, ou à la demande du joueur.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReportRequest {
+    /// Identifiant court du jeu.
+    pub game: String,
+    pub game_version: String,
+    /// `REPORT_CRASH` ou `REPORT_PROBLEM`.
+    pub kind: String,
+    pub hub_version: String,
+    pub platform: String,
+    pub arch: String,
+    /// Code de fin du jeu, tel que le système le donne (vide : inconnu).
+    #[serde(default)]
+    pub exit_code: String,
+    /// Ce que le joueur a écrit.
+    #[serde(default)]
+    pub message: String,
+    /// Contenu de `plantage.txt`.
+    #[serde(default)]
+    pub crash: String,
+    /// Fin de ce que le jeu a écrit dans sa sortie pendant la partie.
+    #[serde(default)]
+    pub log: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportCreated {
+    pub id: Uuid,
+}
+
+/// Rapport tel que l'administration le lit. Dans une liste, `crash` et `log` sont vides.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Report {
+    pub id: Uuid,
+    pub created_at: DateTime<Utc>,
+    pub status: String,
+    pub username: String,
+    pub game: String,
+    pub game_version: String,
+    pub kind: String,
+    pub hub_version: String,
+    pub platform: String,
+    pub arch: String,
+    pub exit_code: String,
+    pub message: String,
+    #[serde(default)]
+    pub crash: String,
+    #[serde(default)]
+    pub log: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportStatusRequest {
+    pub status: String,
+}
+
 // ---------- Erreurs ----------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

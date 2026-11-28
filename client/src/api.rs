@@ -194,6 +194,20 @@ impl Api {
         Self::json(self.authed(self.http.post(url)).json(&body).send().await?).await
     }
 
+    /// Envoie un rapport de plantage ou de problème pour le compte connecté.
+    pub async fn send_report(&self, report: &epicube_hub_shared::ReportRequest) -> ApiResult<()> {
+        self.ensure_fresh().await?;
+        let url = format!("{}/api/reports", self.base);
+        let res = self.authed(self.http.post(url)).json(report)
+            .timeout(std::time::Duration::from_secs(30)).send().await?;
+        // Un serveur plus ancien ne connaît pas encore cette adresse.
+        if res.status() == StatusCode::NOT_FOUND || res.status() == StatusCode::METHOD_NOT_ALLOWED {
+            return Err(ApiFail::msg("Ce serveur n'accepte pas encore les rapports."));
+        }
+        Self::ok(res).await?;
+        Ok(())
+    }
+
     pub async fn add_to_library(&self, slug: &str) -> ApiResult<()> {
         self.ensure_fresh().await?;
         let url = format!("{}/api/library/{slug}", self.base);

@@ -304,10 +304,17 @@ pub fn launch_game(
     if !exe.exists() {
         bail!("exécutable introuvable : réinstallez le jeu");
     }
+    // La sortie du jeu est gardée dans un journal, joint au rapport si la partie finit mal.
+    // Sans ce fichier le jeu se lance quand même.
+    let log_path = paths.game_log_file(slug);
+    let log = fs::File::create(&log_path).ok();
     // Sur macOS, un bundle « .app » se lance avec `open` (-W : attendre sa fermeture).
     let mut cmd = if cfg!(target_os = "macos") && exe.extension().is_some_and(|e| e == "app") {
         let mut c = Command::new("open");
         c.arg("-W");
+        if let Some(log) = log.as_ref().and_then(|_| log_path.to_str()) {
+            c.args(["--stdout", log, "--stderr", log]);
+        }
         // `open` ne transmet pas l'environnement : il faut le lui indiquer explicitement.
         for (name, value) in env {
             c.arg("--env").arg(format!("{name}={value}"));
@@ -317,6 +324,9 @@ pub fn launch_game(
     } else {
         let mut c = Command::new(&exe);
         c.envs(env.iter().copied());
+        if let Some((out, err)) = log.and_then(|f| Some((f.try_clone().ok()?, f))) {
+            c.stdout(out).stderr(err);
+        }
         c
     };
     cmd.current_dir(exe.parent().unwrap_or(&dir));

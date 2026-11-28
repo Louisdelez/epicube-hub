@@ -9,7 +9,8 @@ use std::{
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use epicube_hub_shared::{
-    current_platform, ApiError, GithubLinkRequest, UpsertGameRequest, ADMIN_HEADER,
+    current_platform, ApiError, GithubLinkRequest, Report, ReportStatusRequest, UpsertGameRequest,
+    ADMIN_HEADER, REPORT_CLOSED, REPORT_OPEN,
 };
 use reqwest::blocking::{multipart::Form, Client, Response};
 use zip::write::SimpleFileOptions;
@@ -93,6 +94,31 @@ enum Command {
         file: PathBuf,
         #[arg(long, default_value = "")]
         notes: String,
+    },
+    /// Liste les rapports envoyés par les joueurs (plantages et problèmes), les plus récents d'abord
+    Reports {
+        /// Affiche aussi les rapports déjà traités
+        #[arg(long)]
+        all: bool,
+        /// Ne garde que les rapports de ce jeu
+        #[arg(long)]
+        slug: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+    },
+    /// Affiche un rapport en entier : message, rapport du jeu et journal de la partie
+    Report {
+        /// Identifiant du rapport, ou son début tel que la liste l'affiche
+        id: String,
+        /// Marque le rapport comme traité
+        #[arg(long, conflicts_with_all = ["reopen", "delete"])]
+        close: bool,
+        /// Rouvre un rapport traité
+        #[arg(long, conflicts_with = "delete")]
+        reopen: bool,
+        /// Supprime le rapport
+        #[arg(long)]
+        delete: bool,
     },
 }
 
@@ -229,14 +255,101 @@ fn main() -> Result<()> {
             check(res)?;
             println!("Epicube Hub {version} publié pour {platform}.");
         }
+        Command::Reports { all, slug, limit } => {
+            let reports = list_reports(&client, &base, &token, all, slug.as_deref(), limit)?;
+            if reports.is_empty() {
+                println!("Aucun rapport{}.", if all { "" } else { " ouvert" });
+            }
+            for r in reports {
+                println!(
+                    "{}  {}  {:<8} {:<7} {} {} · {} {} · {}",
+                    &r.id.to_string()[..8],
+                    r.created_at.format("%d/%m/%Y %H:%M"),
+                    r.kind,
+                    r.status,
+                    r.game,
+                    r.game_version,
+                    r.platform,
+                    r.arch,
+                    if r.username.is_empty() { "compte supprimé" } else { &r.username },
+                );
+                if let Some(line) = r.message.lines().find(|l| !l.trim().is_empty()) {
+                    println!("          {}", line.trim());
+                }
+            }
+        }
+        Command::Report { id, close, reopen, delete } => {
+            // La liste n'affiche que le début de l'identifiant : on retrouve le rapport entier.
+            let id = if id.len() < 36 {
+                let found: Vec<_> = list_reports(&client, &base, &token, true, None, 500)?
+                    .into_iter()
+                    .filter(|r| r.id.to_string().starts_with(&id.to_lowercase()))
+                    .collect();
+                match found.as_slice() {
+                    [one] => one.id.to_string(),
+                    [] => bail!("aucun rapport ne commence par « {id} »"),
+                    _ => bail!("plusieurs rapports commencent par « {id} » : précisez l'identifiant"),
+                }
+            } else {
+                id
+            };
+            let url = format!("{base}/api/admin/reports/{id}");
+            if delete {
+                check(client.delete(&url).header(ADMIN_HEADER, &token).send()?)?;
+                println!("Rapport supprimé.");
+            } else if close || reopen {
+                let status = if close { REPORT_CLOSED } else { REPORT_OPEN };
+                let res = client
+                    .post(format!("{url}/status"))
+                    .header(ADMIN_HEADER, &token)
+                    .json(&ReportStatusRequest { status: status.into() })
+                    .send()?;
+                check(res)?;
+                println!("Rapport marqué « {status} ».");
+            } else {
+                let r: Report = checked(client.get(&url).header(ADMIN_HEADER, &token).send()?)?.json()?;
+                println!("Rapport {} — {} ({})", r.id, r.kind, r.status);
+                println!("Reçu le {} de {}", r.created_at.format("%d/%m/%Y à %H:%M UTC"), if r.username.is_empty() { "compte supprimé" } else { &r.username });
+                println!("Jeu : {} {} · Epicube Hub {} · {} {}", r.game, r.game_version, r.hub_version, r.platform, r.arch);
+                if !r.exit_code.is_empty() {
+                    println!("Code de fin : {}", r.exit_code);
+                }
+                for (title, text) in [("Message", &r.message), ("Rapport du jeu", &r.crash), ("Journal de la partie", &r.log)] {
+                    if !text.is_empty() {
+                        println!("\n— {title} —\n{text}");
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }
 
+fn list_reports(client: &Client, base: &str, token: &str, all: bool, slug: Option<&str>, limit: u32) -> Result<Vec<Report>> {
+    let mut query = vec![("limit", limit.to_string())];
+    if !all {
+        query.push(("status", REPORT_OPEN.to_string()));
+    }
+    if let Some(slug) = slug {
+        query.push(("game", slug.to_string()));
+    }
+    let res = client
+        .get(format!("{base}/api/admin/reports"))
+        .header(ADMIN_HEADER, token)
+        .query(&query)
+        .send()?;
+    Ok(checked(res)?.json()?)
+}
+
 fn check(res: Response) -> Result<()> {
+    checked(res).map(|_| ())
+}
+
+/// Rend la réponse si le serveur a accepté la demande, son message d'erreur sinon.
+fn checked(res: Response) -> Result<Response> {
     let status = res.status();
     if status.is_success() {
-        return Ok(());
+        return Ok(res);
     }
     let body = res.text().unwrap_or_default();
     let msg = serde_json::from_str::<ApiError>(&body)

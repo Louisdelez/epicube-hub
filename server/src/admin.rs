@@ -21,7 +21,7 @@ use crate::{
     AppState,
 };
 
-fn require_admin(state: &AppState, headers: &HeaderMap) -> AppResult<()> {
+pub fn require_admin(state: &AppState, headers: &HeaderMap) -> AppResult<()> {
     let given = headers
         .get(ADMIN_HEADER)
         .map(|v| v.as_bytes())
