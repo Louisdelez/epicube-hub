@@ -2,7 +2,7 @@
 
 use epicube_hub_shared::{
     current_arch, current_platform, ApiError, AuthResponse, ChangePasswordRequest, GameInfo, GameTokenRequest, GameTokenResponse, HubRelease,
-    LoginRequest, RegisterRequest, User,
+    LoginRequest, RegisterRequest, ServiceKeyResponse, User,
 };
 use reqwest::{Response, StatusCode};
 use serde::de::DeserializeOwned;
@@ -67,6 +67,15 @@ impl Api {
         api.session=Arc::new(Mutex::new(session));
         api.paths=Some(paths.clone());
         api
+    }
+    pub fn server_url(&self) -> &str {
+        &self.base
+    }
+
+    /// Clé publique du service choisi, jamais une clé privée ni un jeton de compte.
+    pub async fn service_key(&self) -> ApiResult<ServiceKeyResponse> {
+        Self::json(self.http.get(format!("{}/api/auth/service-key", self.base))
+            .timeout(std::time::Duration::from_secs(10)).send().await?).await
     }
     pub fn with_auth(mut self, auth: &AuthResponse, paths: &Paths) -> Self {
         self.paths=Some(paths.clone());

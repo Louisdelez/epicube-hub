@@ -28,6 +28,13 @@ Un jeu lancé par Epicube Hub reçoit :
 |---|---|
 | `EPICUBE_JETON` | le jeton de jeu |
 | `EPICUBE_CLE_SESSION` | la clé privée de session : graine de 32 octets, en base64url |
+| `EPICUBE_CLE_COMPTES` | la clé publique du serveur de comptes configuré dans le launcher |
+
+Le launcher vérifie la signature du jeton, le compte et la clé de session avant de lancer le
+jeu. Il transmet aussi la clé publique au serveur solo qui hérite de cet environnement.
+Le cache de jeu est propre au compte **et à l’adresse du serveur**. Pour un serveur de jeu
+dédié lancé séparément, renseigner cette même clé publique dans `comptes.txt` ; la clé
+historique intégrée à une ancienne version du jeu peut désigner un autre service.
 
 Le jeton est un JWT signé en EdDSA (Ed25519) :
 
