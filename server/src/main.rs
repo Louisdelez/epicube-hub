@@ -8,6 +8,7 @@ mod game_tokens;
 mod games;
 mod github;
 mod mods;
+mod gateway;
 mod relay;
 mod skins;
 mod reports;
@@ -42,6 +43,8 @@ pub struct AppState {
     pub presence: Arc<friends::Presence>,
     /// Relais des parties hébergées chez les joueurs.
     pub relay: Arc<relay::Relay>,
+    /// Port d'écoute du relais, sur cette machine : la passerelle WebSocket s'y connecte.
+    pub relay_port: u16,
 }
 
 fn env(name: &str) -> anyhow::Result<String> {
@@ -92,6 +95,7 @@ async fn main() -> anyhow::Result<()> {
     // celle que les joueurs composent (« epicube.ch:25601 »).
     let relay_addr = std::env::var("RELAY_ADDR").unwrap_or("0.0.0.0:25601".into()).trim().to_string();
     let relay_public = std::env::var("RELAY_PUBLIC").ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty() && !relay_addr.is_empty());
+    let relay_port = relay_addr.rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or(25601);
     let relay = Arc::new(relay::Relay::new(relay_public));
     if relay.public.is_some() {
         let (relay, addr) = (relay.clone(), relay_addr);
@@ -116,6 +120,7 @@ async fn main() -> anyhow::Result<()> {
         servers: Arc::new(servers::Directory::default()),
         presence: Arc::new(friends::Presence::default()),
         relay,
+        relay_port,
         github_token: std::env::var("GITHUB_TOKEN")
             .ok()
             .filter(|t| !t.trim().is_empty())
@@ -183,6 +188,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/skins/me", get(skins::me))
         .route("/api/skins/{id}", delete(skins::remove))
         .route("/api/skins/{id}/png", get(skins::image))
+        .route("/api/relay/ws", get(gateway::open))
         .route("/api/games/{slug}/servers", get(servers::list).post(servers::announce))
         .route("/api/games/{slug}/servers/{id}", axum::routing::put(servers::heartbeat).delete(servers::remove))
         .route("/api/games/{slug}/mods", get(mods::list))
@@ -192,6 +198,11 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/hub/download", get(games::hub_download))
         .nest("/api/admin", admin_routes)
         .merge(web::routes())
+        // Les jeux qui se jouent dans le navigateur : des fichiers, rangés par jeu dans WEB_GAMES_DIR.
+        .nest_service(
+            "/jouer",
+            tower_http::services::ServeDir::new(std::path::Path::new(&std::env::var("WEB_GAMES_DIR").unwrap_or("./jeux".into())).join("epicube-craft")).precompressed_gzip(),
+        )
         .layer(TraceLayer::new_for_http())
         .with_state(state);
 

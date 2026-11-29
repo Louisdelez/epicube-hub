@@ -105,6 +105,14 @@ pub struct Directory {
     entries: Mutex<HashMap<String, Entry>>,
 }
 
+impl Directory {
+    /// Une partie de l'annuaire, joignable directement, répond-elle à cette adresse ?
+    pub fn announced(&self, addr: &str) -> bool {
+        let all = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        all.values().any(|e| e.reachable && e.info.relay.is_none() && e.seen.elapsed() < EXPIRY && address(e.host, e.info.port) == addr)
+    }
+}
+
 fn clean(text: &str, max: usize) -> String {
     text.trim().chars().filter(|c| !c.is_control()).take(max).collect()
 }

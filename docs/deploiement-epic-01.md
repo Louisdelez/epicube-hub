@@ -83,6 +83,27 @@ Puis `sudo systemctl restart epicube-hub` sur Epic‑01. Sans ces réglages, tou
 injoignable. Le service est limité à 1 CPU et 512 Mio : à relever si beaucoup de parties passent
 par le relais.
 
+## Jeu dans le navigateur
+
+L'image du serveur contient la version web des jeux (`jeux/`, voir `jeux/LISEZ-MOI.md`), servie à
+l'adresse `/jouer`. Avant de bâtir l'image, y copier le dossier produit par le dépôt du jeu :
+
+```bash
+rm -rf jeux/epicube-craft && cp -R ../EpicubeCraft/dist/web jeux/epicube-craft
+```
+
+Deux réglages sont nécessaires **sur le frontal** (le VPS), dans le bloc `server` d'epicube.ch ;
+`deploy/epic-01/epicube.ch.nginx.conf` en donne le modèle complet :
+
+1. `location = /api/relay/ws` : la montée en WebSocket (`proxy_http_version 1.1`, en-têtes `Upgrade`
+   et `Connection`, délais d'une heure). Sans lui, le jeu web s'affiche mais ne rejoint aucune partie.
+2. `location /jouer` : la politique de sécurité du site, avec `'wasm-unsafe-eval'` en plus dans
+   `script-src` (le jeu est en WebAssembly) et `wss://epicube.ch` dans `connect-src`. Sans lui, le
+   navigateur refuse de lancer le jeu.
+
+Puis `sudo nginx -t && sudo systemctl reload nginx` sur le frontal. Le reste du site garde sa
+politique stricte.
+
 ## Validation
 
 Le compte rendu de validation est conservé sur le poste de déploiement, hors secrets.

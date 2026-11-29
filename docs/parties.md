@@ -76,3 +76,19 @@ Les joueurs d'Epicube Craft publient les skins qu'ils dessinent ; le jeu les mon
 | `DELETE /api/skins/{id}` | retire un de ses skins |
 
 Lire est ouvert à tous ; publier et retirer demandent le jeton de jeu ou la session du lanceur.
+
+## Jouer dans le navigateur
+
+Un jeu peut avoir une version web, servie par le Hub à l'adresse `/jouer` (voir `jeux/LISEZ-MOI.md`).
+Un navigateur ne sait pas ouvrir de connexion TCP : pour rejoindre une partie, la page ouvre un
+WebSocket vers le Hub, qui ouvre la connexion et fait passer les octets tels quels, dans les deux sens.
+
+    GET /api/relay/ws?to=<adresse>     (WebSocket, messages binaires)
+
+`<adresse>` est celle que l'annuaire donne pour la partie : `hôte:port` pour une partie joignable
+directement, `relais#salle` pour une partie relayée. Ce n'est pas un proxy ouvert : seules les
+salles du relais et les parties inscrites à l'annuaire sont acceptées, les autres reçoivent `404`.
+Derrière un proxy inverse, il faut laisser passer la montée en WebSocket sur `/api/relay/ws`.
+
+Le compte du joueur est celui du site : la page demande un jeton de jeu (`/api/auth/game-token`)
+avec la session gardée par le navigateur, comme le fait le launcher.
