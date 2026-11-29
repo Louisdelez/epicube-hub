@@ -14,3 +14,6 @@
 # Jeux jouables dans le navigateur : construits ailleurs, copiés ici avant de bâtir l'image
 /jeux/*
 !/jeux/LISEZ-MOI.md
+
+# Système
+.DS_Store
