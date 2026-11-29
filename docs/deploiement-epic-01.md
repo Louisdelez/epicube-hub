@@ -98,7 +98,8 @@ Deux réglages sont nécessaires **sur le frontal** (le VPS), dans le bloc `serv
 1. `location = /api/relay/ws` : la montée en WebSocket (`proxy_http_version 1.1`, en-têtes `Upgrade`
    et `Connection`, délais d'une heure). Sans lui, le jeu web s'affiche mais ne rejoint aucune partie.
 2. `location /jouer` : la politique de sécurité du site, avec `'wasm-unsafe-eval'` en plus dans
-   `script-src` (le jeu est en WebAssembly) et `wss://epicube.ch` dans `connect-src`. Sans lui, le
+   `script-src` (le jeu est en WebAssembly), `wss://epicube.ch` dans `connect-src`, et le micro
+   autorisé pour le site lui-même (`microphone=(self)`, pour le chat vocal). Sans lui, le
    navigateur refuse de lancer le jeu.
 
 Puis `sudo nginx -t && sudo systemctl reload nginx` sur le frontal. Le reste du site garde sa
