@@ -89,7 +89,7 @@ L'image du serveur contient la version web des jeux (`jeux/`, voir `jeux/LISEZ-M
 l'adresse `/jouer`. Avant de bâtir l'image, y copier le dossier produit par le dépôt du jeu :
 
 ```bash
-rm -rf jeux/epicube-craft && cp -R ../EpicubeCraft/dist/web jeux/epicube-craft
+rm -rf jeux/epicube-craft && cp -R /Volumes/Dev/EpicubeCraft/dist/web jeux/epicube-craft
 ```
 
 Deux réglages sont nécessaires **sur le frontal** (le VPS), dans le bloc `server` d'epicube.ch ;

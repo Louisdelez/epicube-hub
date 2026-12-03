@@ -6,6 +6,6 @@ Le serveur d'Epicube Hub sert le contenu de ce dossier à l'adresse `/jouer` : a
 Ces fichiers ne sont pas dans le dépôt. Ils sont construits dans le dépôt du jeu
 (`sh scripts/web.sh`, qui produit `dist/web/`) puis copiés ici avant de bâtir l'image du serveur :
 
-    rm -rf jeux/epicube-craft && cp -R ../EpicubeCraft/dist/web jeux/epicube-craft
+    rm -rf jeux/epicube-craft && cp -R /Volumes/Dev/EpicubeCraft/dist/web jeux/epicube-craft
 
 Le jeu y rejoint les parties par la passerelle WebSocket du Hub (`/api/relay/ws`).
