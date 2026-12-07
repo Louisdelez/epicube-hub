@@ -26,6 +26,11 @@ use axum::{
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use tower_http::trace::TraceLayer;
 
+/// Le jeu web n'est pas servi par le Hub : il est sur https://craft.epicube.ch.
+async fn to_craft() -> axum::response::Redirect {
+    axum::response::Redirect::permanent("https://craft.epicube.ch/")
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: PgPool,
@@ -198,11 +203,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/hub/download", get(games::hub_download))
         .nest("/api/admin", admin_routes)
         .merge(web::routes())
-        // Les jeux qui se jouent dans le navigateur : des fichiers, rangés par jeu dans WEB_GAMES_DIR.
-        .nest_service(
-            "/jouer",
-            tower_http::services::ServeDir::new(std::path::Path::new(&std::env::var("WEB_GAMES_DIR").unwrap_or("./jeux".into())).join("epicube-craft")).precompressed_gzip(),
-        )
+        // Le jeu web d'Epicube Craft vit chez lui, sur craft.epicube.ch : l'ancienne adresse /jouer y renvoie.
+        .route("/jouer", get(to_craft))
+        .route("/jouer/", get(to_craft))
+        .route("/jouer/{*rest}", get(to_craft))
         .layer(TraceLayer::new_for_http())
         .with_state(state);
 

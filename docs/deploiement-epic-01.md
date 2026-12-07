@@ -85,25 +85,15 @@ par le relais.
 
 ## Jeu dans le navigateur
 
-L'image du serveur contient la version web des jeux (`jeux/`, voir `jeux/LISEZ-MOI.md`), servie à
-l'adresse `/jouer`. Avant de bâtir l'image, y copier le dossier produit par le dépôt du jeu :
+Le Hub ne sert aucun jeu. La version web d'Epicube Craft vit dans le dépôt du jeu et en ligne sur
+https://craft.epicube.ch ; l'ancienne adresse `/jouer` y renvoie (redirection permanente, dans le
+serveur et sur le frontal).
 
-```bash
-rm -rf jeux/epicube-craft && cp -R /Volumes/Dev/EpicubeCraft/dist/web jeux/epicube-craft
-```
-
-Deux réglages sont nécessaires **sur le frontal** (le VPS), dans le bloc `server` d'epicube.ch ;
-`deploy/epic-01/epicube.ch.nginx.conf` en donne le modèle complet :
-
-1. `location = /api/relay/ws` : la montée en WebSocket (`proxy_http_version 1.1`, en-têtes `Upgrade`
-   et `Connection`, délais d'une heure). Sans lui, le jeu web s'affiche mais ne rejoint aucune partie.
-2. `location /jouer` : la politique de sécurité du site, avec `'wasm-unsafe-eval'` en plus dans
-   `script-src` (le jeu est en WebAssembly), `wss://epicube.ch` dans `connect-src`, et le micro
-   autorisé pour le site lui-même (`microphone=(self)`, pour le chat vocal). Sans lui, le
-   navigateur refuse de lancer le jeu.
-
-Puis `sudo nginx -t && sudo systemctl reload nginx` sur le frontal. Le reste du site garde sa
-politique stricte.
+Le Hub garde seulement la passerelle des parties pour les navigateurs : sur le frontal, dans le bloc
+`server` d'epicube.ch, `location = /api/relay/ws` fait la montée en WebSocket
+(`proxy_http_version 1.1`, en-têtes `Upgrade` et `Connection`, délais d'une heure) ;
+`deploy/epic-01/epicube.ch.nginx.conf` en donne le modèle complet. Puis
+`sudo nginx -t && sudo systemctl reload nginx` sur le frontal.
 
 ## Validation
 

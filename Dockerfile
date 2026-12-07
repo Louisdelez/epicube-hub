@@ -21,8 +21,6 @@ FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/ /usr/local/bin/
 WORKDIR /app
-# Les jeux jouables dans le navigateur (voir jeux/LISEZ-MOI.md).
-COPY jeux/ /app/jeux/
 ENV BIND_ADDR=0.0.0.0:8080 \
     STORAGE_DIR=/data/storage
 EXPOSE 8080

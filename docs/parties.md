@@ -79,7 +79,7 @@ Lire est ouvert à tous ; publier et retirer demandent le jeton de jeu ou la ses
 
 ## Jouer dans le navigateur
 
-Un jeu peut avoir une version web, servie par le Hub à l'adresse `/jouer` (voir `jeux/LISEZ-MOI.md`).
+Un jeu peut avoir une version web, servie chez lui (Epicube Craft : https://craft.epicube.ch), pas par le Hub.
 Un navigateur ne sait pas ouvrir de connexion TCP : pour rejoindre une partie, la page ouvre un
 WebSocket vers le Hub, qui ouvre la connexion et fait passer les octets tels quels, dans les deux sens.
 

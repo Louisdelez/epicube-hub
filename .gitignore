@@ -11,9 +11,5 @@
 # Schéma de préparation public et sans secrets
 !/docker/initdb/prepare-supabase.sql
 
-# Jeux jouables dans le navigateur : construits ailleurs, copiés ici avant de bâtir l'image
-/jeux/*
-!/jeux/LISEZ-MOI.md
-
 # Système
 .DS_Store
