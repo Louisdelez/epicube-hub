@@ -201,10 +201,16 @@ body[data-page="account"] main { overflow-y: auto; }
 
 .site-footer {
   display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
+  flex-direction: column;
   align-items: center;
-  gap: 10px 22px;
+  gap: 14px;
+}
+
+.footer-links {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
 }
 
 .site-footer a {
