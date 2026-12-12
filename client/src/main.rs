@@ -6,7 +6,9 @@ mod app;
 mod config;
 mod server_defaults;
 mod game_auth;
+mod icons;
 mod installer;
+mod offline;
 mod report;
 
 use eframe::egui;

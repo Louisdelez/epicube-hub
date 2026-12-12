@@ -20,7 +20,10 @@ use crate::{
     api::{Api, ApiFail, ApiResult, ChatMessage, Friend, FriendList},
     game_auth::{self, GameSession},
     config::{Installed, InstalledGame, Paths, Session, Settings},
-    installer, report, VERSION,
+    icons::{CLOUD_OFF, DOWNLOAD, LIBRARY, LOG_OUT, PLAY, REFRESH, SEARCH, SETTINGS, STORE, USERS},
+    installer,
+    offline::SavedAccount,
+    report, VERSION,
 };
 
 const BG: Color32 = Color32::from_rgb(10, 10, 10);
@@ -52,6 +55,8 @@ const REFRESH_EVERY: Duration = Duration::from_secs(60);
 /// Intervalle entre deux recherches de mise à jour de l'application (GitHub limite le
 /// nombre de requêtes sans compte : on reste très en dessous).
 const HUB_CHECK_EVERY: Duration = Duration::from_secs(30 * 60);
+/// Hors ligne : intervalle entre deux tentatives de reconnexion au serveur.
+const RECONNECT_EVERY: Duration = Duration::from_secs(20);
 
 // ---------- Messages renvoyés par les tâches de fond ----------
 
@@ -123,6 +128,8 @@ struct AuthForm {
     confirm: String,
     server_url: String,
     show_server: bool,
+    /// Case « Se souvenir de moi ».
+    remember: bool,
     focused_once: bool,
     busy: bool,
     error: Option<String>,
@@ -225,6 +232,17 @@ pub struct HubApp {
     last_chat: Instant,
     /// Aide au développement : ami dont la conversation s'ouvre au démarrage.
     demo_chat: Option<String>,
+    /// Compte gardé sur cet ordinateur (« Se souvenir de moi »), pour le mode hors ligne.
+    account: Option<SavedAccount>,
+    /// Mode hors ligne : le serveur ne répond pas, on joue aux jeux installés.
+    offline: bool,
+    /// Connexion faite hors ligne avec le mot de passe : il sert à rouvrir une vraie session
+    /// dès que le serveur répond. Gardé en mémoire seulement.
+    offline_password: Option<String>,
+    last_reconnect: Instant,
+    /// Aide au développement : EPICUBE_HUB_CAPTURE=fichier.ppm enregistre une capture de la
+    /// fenêtre quelques secondes après le démarrage.
+    capture: Option<(std::path::PathBuf, Instant, bool)>,
 }
 
 impl HubApp {
@@ -233,7 +251,8 @@ impl HubApp {
 
         let paths = Paths::new();
         let settings = Settings::load(&paths);
-        let session = Session::load(&paths);
+        // Sans « Se souvenir de moi », aucune session n'est reprise.
+        let session = if settings.remember_me { Session::load(&paths) } else { Session::default() };
         let (tx, rx) = channel();
         let backend = Backend {
             rt: tokio::runtime::Builder::new_multi_thread()
@@ -252,8 +271,15 @@ impl HubApp {
             installed: Installed::load(&paths),
             form: AuthForm {
                 server_url: settings.server_url.clone(),
+                remember: settings.remember_me,
+                username: if settings.remember_me { settings.last_login.clone() } else { String::new() },
                 ..Default::default()
             },
+            account: SavedAccount::load(&paths),
+            offline: false,
+            offline_password: None,
+            last_reconnect: Instant::now(),
+            capture: std::env::var_os("EPICUBE_HUB_CAPTURE").map(|p| (p.into(), Instant::now(), false)),
             screen: Screen::Auth,
             paths,
             settings,
@@ -340,6 +366,10 @@ impl HubApp {
         f.server_url = url.clone();
         if !url.is_empty() && url != self.settings.server_url {
             self.settings.server_url = url;
+            self.settings.save(&self.paths);
+        }
+        if self.settings.remember_me != f.remember {
+            self.settings.remember_me = f.remember;
             self.settings.save(&self.paths);
         }
         self.api = Api::new(&self.settings.server_url, None);
@@ -613,7 +643,16 @@ impl HubApp {
         self.chat.clear();
         self.backend.rt.spawn(async move { let _=api.logout().await; });
         Session::default().save(&self.paths);
-        game_auth::forget(&self.paths);
+        // Avec « Se souvenir de moi », le compte reste connu de cet ordinateur : on pourra
+        // s'y reconnecter (même hors ligne) et les jeux garderont leur session solo.
+        if !self.settings.remember_me {
+            game_auth::forget(&self.paths);
+            SavedAccount::forget(&self.paths);
+            self.account = None;
+            self.form.username.clear();
+        }
+        self.offline = false;
+        self.offline_password = None;
         self.api = Api::new(&self.settings.server_url, None);
         self.user = None;
         self.games.clear();
@@ -628,6 +667,74 @@ impl HubApp {
         self.form.focused_once = false;
         self.form.error = message;
         self.screen = Screen::Auth;
+    }
+
+    /// Passe en mode hors ligne : on garde le compte et les jeux connus, on peut jouer aux
+    /// jeux installés, et l'on retente la connexion régulièrement.
+    fn enter_offline(&mut self, user: User, password: Option<String>) {
+        self.offline = true;
+        self.offline_password = password;
+        self.last_reconnect = Instant::now();
+        if self.games.is_empty() {
+            self.games = self.account.as_ref().map(|a| a.games.clone()).unwrap_or_default();
+        }
+        // Un jeu installé dont la fiche n'est pas connue reste jouable.
+        for (slug, game) in &self.installed.games {
+            if !self.games.iter().any(|g| &g.slug == slug) {
+                self.games.push(GameInfo {
+                    slug: slug.clone(),
+                    name: slug.clone(),
+                    description: String::new(),
+                    preserve: game.preserve.clone(),
+                    owned: true,
+                    latest: None,
+                });
+            }
+        }
+        self.games_loaded = true;
+        self.loading_games = false;
+        self.user = Some(user);
+        self.friends_open = false;
+        self.chat_with = None;
+        if self.nav == Nav::Store {
+            self.nav = Nav::Library;
+        }
+        self.form.busy = false;
+        self.form.password.clear();
+        self.form.confirm.clear();
+        self.form.error = None;
+        self.screen = Screen::Library;
+    }
+
+    /// Hors ligne : retente d'ouvrir une vraie session auprès du serveur.
+    fn try_reconnect(&mut self) {
+        self.last_reconnect = Instant::now();
+        let api = self.api.clone();
+        if api.has_session() {
+            self.backend.spawn(async move { Event::Session(api.me().await) });
+        } else if let (Some(password), Some(user)) = (self.offline_password.clone(), self.user.clone()) {
+            let req = LoginRequest { login: user.username, password };
+            self.backend.spawn(async move { Event::Auth(api.login(&req).await) });
+        }
+    }
+
+    /// Garde le compte sur cet ordinateur (« Se souvenir de moi »), avec l'empreinte du mot de
+    /// passe quand on vient de le saisir.
+    fn remember_account(&mut self, user: &User, password: Option<&str>) {
+        if !self.settings.remember_me {
+            return;
+        }
+        let server = self.settings.server_url.clone();
+        let mut account = match self.account.take() {
+            Some(a) if a.user.id == user.id && a.server_url == server => a,
+            _ => SavedAccount::new(user.clone(), &server),
+        };
+        account.user = user.clone();
+        if let Some(password) = password.filter(|p| !p.is_empty()) {
+            account.set_password(password);
+        }
+        account.save(&self.paths);
+        self.account = Some(account);
     }
 
     fn refresh_games(&mut self) {
@@ -903,13 +1010,23 @@ impl HubApp {
                     self.poll_chat();
                 }
                 Event::Session(Ok(user)) => {
+                    if self.offline {
+                        self.offline = false;
+                        self.notice = Some("De nouveau en ligne.".into());
+                    }
+                    self.remember_account(&user, None);
                     self.user = Some(user);
                     self.screen = Screen::Library;
+                    self.loading_games = false;
                     self.refresh_games();
                 }
                 Event::Session(Err(e)) => {
                     if e.unauthorized {
                         self.logout(Some("Votre session a expiré, reconnectez-vous.".into()));
+                    } else if self.offline {
+                        // Toujours pas de serveur : on reste hors ligne.
+                    } else if let (true, Some(account)) = (e.offline, self.account.clone()) {
+                        self.enter_offline(account.user, None);
                     } else {
                         self.form.error = Some(e.message);
                         self.screen = Screen::Auth;
@@ -922,8 +1039,27 @@ impl HubApp {
                         self.form.password.clear(); self.form.confirm.clear();
                         continue;
                     }
-                    self.api = self.api.clone().with_auth(&auth, &self.paths);
+                    let remember = self.settings.remember_me;
+                    self.api = self.api.clone().with_auth(&auth, remember.then_some(&self.paths));
+                    let password = self.offline_password.take().unwrap_or_else(|| self.form.password.clone());
+                    if remember {
+                        let login = self.form.username.trim();
+                        self.settings.last_login = if login.is_empty() { auth.user.username.clone() } else { login.to_string() };
+                        self.remember_account(&auth.user, Some(&password));
+                    } else {
+                        // Rien ne reste sur cet ordinateur.
+                        Session::default().save(&self.paths);
+                        SavedAccount::forget(&self.paths);
+                        self.account = None;
+                        self.settings.last_login.clear();
+                    }
+                    self.settings.save(&self.paths);
+                    if self.offline {
+                        self.offline = false;
+                        self.notice = Some("De nouveau en ligne.".into());
+                    }
                     self.user = Some(auth.user);
+                    self.loading_games = false;
                     self.form.busy = false;
                     self.form.password.clear();
                     self.form.confirm.clear();
@@ -933,13 +1069,43 @@ impl HubApp {
                     self.check_hub_update();
                 }
                 Event::Auth(Err(e)) => {
+                    if self.offline {
+                        // Reconnexion automatique : sans serveur, on reste hors ligne ; si le
+                        // serveur refuse le mot de passe (changé entre-temps), on se reconnecte.
+                        if !e.offline {
+                            self.logout(Some(e.message));
+                        }
+                        continue;
+                    }
                     self.form.busy = false;
-                    self.form.error = Some(e.message);
+                    let login = self.form.username.clone();
+                    let server = self.settings.server_url.clone();
+                    let saved = self.account.clone().filter(|a| a.matches(&login, &server) && a.can_login_offline());
+                    self.form.error = Some(match (e.offline, saved) {
+                        (true, Some(account)) if !self.form.register => {
+                            if account.check_password(&self.form.password) {
+                                let password = std::mem::take(&mut self.form.password);
+                                self.enter_offline(account.user, Some(password));
+                                continue;
+                            }
+                            "Mot de passe incorrect.".into()
+                        }
+                        (true, _) => "Impossible de joindre le serveur. Le mode hors ligne n'est possible \
+                            qu'après une première connexion en ligne avec « Se souvenir de moi »."
+                            .into(),
+                        (false, _) => e.message,
+                    });
                 }
                 Event::Games(result) => {
                     self.loading_games = false;
                     match result {
                         Ok(games) => {
+                            if self.settings.remember_me {
+                                if let Some(account) = &mut self.account {
+                                    account.games = games.clone();
+                                    account.save(&self.paths);
+                                }
+                            }
                             self.games = games;
                             self.games_loaded = true;
                             if self.settings.auto_update_games {
@@ -957,6 +1123,13 @@ impl HubApp {
                         Err(ApiFail { unauthorized: true, .. }) => {
                             self.logout(Some("Votre session a expiré, reconnectez-vous.".into()))
                         }
+                        // Le serveur ne répond plus : on bascule hors ligne sans rien perdre.
+                        Err(ApiFail { offline: true, .. }) if !self.offline => {
+                            if let Some(user) = self.user.clone() {
+                                self.enter_offline(user, None);
+                            }
+                        }
+                        Err(_) if self.offline => {}
                         Err(e) => self.notice = Some(e.message),
                     }
                 }
@@ -1136,7 +1309,7 @@ impl HubApp {
 
                 let f = &mut self.form;
                 let fields = if f.register { 4.0 } else { 2.0 } + if f.show_server { 1.0 } else { 0.0 };
-                let size = egui::vec2(340.0, 250.0 + fields * 56.0);
+                let size = egui::vec2(340.0, 290.0 + fields * 56.0);
                 let center = egui::pos2(full.center().x, full.center().y - 20.0);
                 let rect = egui::Rect::from_center_size(center, size);
                 ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
@@ -1184,6 +1357,11 @@ impl HubApp {
                     if f.show_server {
                         field(ui, "Adresse du serveur", &mut f.server_url, false);
                     }
+                    ui.checkbox(&mut f.remember, RichText::new("Se souvenir de moi").color(TEXT))
+                        .on_hover_text(
+                            "Reste connecté sur cet ordinateur, et permet de se connecter \
+                             sans Internet (mode hors ligne).",
+                        );
 
                     if let Some(err) = &f.error {
                         ui.label(RichText::new(err).color(TEXT));
@@ -1256,7 +1434,7 @@ impl HubApp {
 
                 let owned = games.iter().filter(|g| self.in_library(g)).count();
                 let updates = games.iter().filter(|g| self.needs_update(g)).count();
-                if side_item(ui, "Boutique", None, self.nav == Nav::Store, 42.0).clicked() {
+                if side_item(ui, &format!("{STORE}   Boutique"), None, self.nav == Nav::Store, 42.0).clicked() {
                     self.nav = Nav::Store;
                 }
                 let badge = match (owned, updates) {
@@ -1264,7 +1442,7 @@ impl HubApp {
                     (n, 0) => Some(n.to_string()),
                     (_, u) => Some(format!("{u} à mettre à jour")),
                 };
-                if side_item(ui, "Bibliothèque", badge.as_deref(), self.nav == Nav::Library, 42.0).clicked() {
+                if side_item(ui, &format!("{LIBRARY}   Bibliothèque"), badge.as_deref(), self.nav == Nav::Library, 42.0).clicked() {
                     self.nav = Nav::Library;
                 }
 
@@ -1296,10 +1474,13 @@ impl HubApp {
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(8.0, 10.0);
                             ui.label(RichText::new(format!("Version {VERSION}")).small().color(MUTED));
+                            if self.offline && offline_badge(ui).clicked() {
+                                self.try_reconnect();
+                            }
                             self.update_control(ui);
                         });
                     ui.add_space(10.0);
-                    if side_item(ui, "Paramètres", None, self.nav == Nav::Settings, 42.0).clicked() {
+                    if side_item(ui, &format!("{SETTINGS}   Paramètres"), None, self.nav == Nav::Settings, 42.0).clicked() {
                         self.nav = Nav::Settings;
                     }
                 });
@@ -1323,7 +1504,7 @@ impl HubApp {
                     if self.nav != Nav::Settings {
                         ui.add(
                             TextEdit::singleline(&mut self.search)
-                                .hint_text(RichText::new("Rechercher un jeu").color(MUTED))
+                                .hint_text(RichText::new(format!("{SEARCH}   Rechercher un jeu")).color(MUTED))
                                 .desired_width(280.0)
                                 .margin(Margin::symmetric(14, 10)),
                         );
@@ -1339,15 +1520,16 @@ impl HubApp {
                                     ui.label(RichText::new(&user.email).small().color(MUTED));
                                     ui.separator();
                                 }
-                                if ui.button("Paramètres").clicked() {
+                                if ui.button(format!("{SETTINGS}   Paramètres")).clicked() {
                                     self.nav = Nav::Settings;
                                     ui.close();
                                 }
-                                if ui.button("Actualiser").clicked() {
+                                let label = if self.offline { "Réessayer la connexion" } else { "Actualiser" };
+                                if ui.button(format!("{REFRESH}   {label}")).clicked() {
                                     refresh = true;
                                     ui.close();
                                 }
-                                if ui.button("Se déconnecter").clicked() {
+                                if ui.button(format!("{LOG_OUT}   Se déconnecter")).clicked() {
                                     logout = true;
                                     ui.close();
                                 }
@@ -1355,8 +1537,8 @@ impl HubApp {
                         });
                         // Amis : le bouton ouvre le panneau ; il porte le nombre de messages et de demandes en attente.
                         let waiting = self.friends.friends.iter().map(|f| f.unread).sum::<i64>() + self.friends.received.len() as i64;
-                        let label = if waiting > 0 { format!("Amis ({waiting})") } else { "Amis".to_string() };
-                        ui.scope(|ui| {
+                        let label = if waiting > 0 { format!("{USERS}   Amis ({waiting})") } else { format!("{USERS}   Amis") };
+                        if !self.offline { ui.scope(|ui| {
                             ui.spacing_mut().button_padding = egui::vec2(12.0, 9.0);
                             if ui.add(Button::new(RichText::new(label).color(TEXT))).clicked() {
                                 self.friends_open = !self.friends_open;
@@ -1364,7 +1546,7 @@ impl HubApp {
                                     self.refresh_friends();
                                 }
                             }
-                        });
+                        }); }
                         // Avatar : initiale du nom d'utilisateur.
                         let (rect, _) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), Sense::hover());
                         ui.painter().circle_filled(rect.center(), 18.0, ACCENT);
@@ -1405,6 +1587,8 @@ impl HubApp {
 
         if logout {
             self.logout(None);
+        } else if refresh && self.offline {
+            self.try_reconnect();
         } else if refresh {
             self.refresh_games();
             self.check_hub_update();
@@ -1418,6 +1602,11 @@ impl HubApp {
 
     /// Boutique : tous les jeux publiés, à ajouter à sa bibliothèque.
     fn store_page(&mut self, ui: &mut egui::Ui, games: &[GameInfo]) {
+        if self.offline {
+            page_title(ui, "Boutique", 0);
+            empty_state(ui, "La boutique n'est pas disponible hors ligne.");
+            return;
+        }
         let shown: Vec<&GameInfo> = games.iter().filter(|g| self.matches_search(g)).collect();
         page_title(ui, "Boutique", shown.len());
         if shown.is_empty() {
@@ -1572,9 +1761,10 @@ impl HubApp {
         });
         let mut toggle_pw = false;
         let pw_open = self.pw.open;
+        let offline = self.offline;
         setting_row(ui, "Mot de passe", Some("Au moins 8 caractères."), |ui| {
             let label = if pw_open { "Annuler" } else { "Modifier" };
-            toggle_pw = action_button(ui, label, RAISED, TEXT, egui::vec2(120.0, 36.0), true).clicked();
+            toggle_pw = action_button(ui, label, RAISED, TEXT, egui::vec2(120.0, 36.0), !offline).clicked();
         });
         if toggle_pw {
             self.pw = PwForm {
@@ -1783,7 +1973,8 @@ impl HubApp {
             None => {}
         }
 
-        let needs_update = self.needs_update(game);
+        // Hors ligne, pas de mise à jour possible : on joue à la version installée.
+        let needs_update = !self.offline && self.needs_update(game);
 
         // Menu secondaire (à droite) : actions rares, hors du chemin principal.
         if !running {
@@ -1805,7 +1996,7 @@ impl HubApp {
                             self.uninstall_wipe = false;
                             ui.close();
                         }
-                    } else if ui.button("Retirer de la bibliothèque").clicked() {
+                    } else if !self.offline && ui.button("Retirer de la bibliothèque").clicked() {
                         self.remove_from_library(slug);
                         ui.close();
                     }
@@ -1819,17 +2010,21 @@ impl HubApp {
                 action_button(ui, "En cours…", RAISED, MUTED, size, false);
             }
             (true, Some(latest)) if needs_update => {
-                if action_button(ui, "Mettre à jour", ACCENT, ON_ACCENT, size, true).clicked() {
+                if action_button(ui, &format!("{REFRESH}   Mettre à jour"), ACCENT, ON_ACCENT, size, true).clicked() {
                     self.install(slug, latest.clone());
                 }
             }
             (true, _) => {
-                if action_button(ui, "Jouer", ACCENT, ON_ACCENT, size, true).clicked() {
+                if action_button(ui, &format!("{PLAY}   Jouer"), ACCENT, ON_ACCENT, size, true).clicked() {
                     self.play(slug);
                 }
             }
+            (false, _) if self.offline => {
+                action_button(ui, &format!("{CLOUD_OFF}   Hors ligne"), RAISED, MUTED, size, false)
+                    .on_disabled_hover_text("L'installation demande une connexion au serveur.");
+            }
             (false, Some(latest)) => {
-                if action_button(ui, "Installer", RAISED, TEXT, size, true).clicked() {
+                if action_button(ui, &format!("{DOWNLOAD}   Installer"), RAISED, TEXT, size, true).clicked() {
                     self.install(slug, latest.clone());
                 }
             }
@@ -1852,7 +2047,8 @@ impl HubApp {
         let in_library = self.in_library(game);
         let slug = game.slug.clone();
         let (mut close, mut obtain, mut report) = (false, false, false);
-        let can_report = self.installed.games.contains_key(&slug);
+        let can_report = self.installed.games.contains_key(&slug) && !self.offline;
+        let offline = self.offline;
         let modal = egui::Modal::new(egui::Id::unique("game_details"))
             .frame(modal_frame())
             .show(ctx, |ui| {
@@ -1885,6 +2081,7 @@ impl HubApp {
                         close = true;
                     }
                     if !in_library
+                        && !offline
                         && action_button(ui, "Obtenir", ACCENT, ON_ACCENT, egui::vec2(130.0, 38.0), true).clicked()
                     {
                         obtain = true;
@@ -2087,11 +2284,33 @@ impl HubApp {
 impl eframe::App for HubApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_events();
+        if let Some((path, start, asked)) = &mut self.capture {
+            if !*asked && start.elapsed() >= Duration::from_secs(6) {
+                *asked = true;
+                let path = path.clone();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |image| {
+                    let mut out = format!("P6 {} {} 255\n", image.width(), image.height()).into_bytes();
+                    for p in &image.pixels {
+                        out.extend_from_slice(&[p.r(), p.g(), p.b()]);
+                    }
+                    let _ = std::fs::write(&path, out);
+                })));
+            }
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
         // Mise à jour de l'application : au démarrage, puis régulièrement, même sans être connecté.
         if self.last_hub_check.elapsed() >= HUB_CHECK_EVERY {
             self.check_hub_update();
         }
         ctx.request_repaint_after(HUB_CHECK_EVERY);
+        // Hors ligne : rien d'autre que des tentatives de reconnexion.
+        if self.offline {
+            if self.last_reconnect.elapsed() >= RECONNECT_EVERY {
+                self.try_reconnect();
+            }
+            ctx.request_repaint_after(RECONNECT_EVERY);
+            return;
+        }
         // Amis : signe de vie, liste (plus souvent quand le panneau est ouvert), conversation ouverte.
         if matches!(self.screen, Screen::Library) {
             if self.last_presence.elapsed() >= PRESENCE_EVERY {
@@ -2135,6 +2354,13 @@ impl eframe::App for HubApp {
 }
 
 // ---------- Composants ----------
+
+/// Petite indication du mode hors ligne : l'icône Lucide « cloud-off » et « Hors ligne ».
+fn offline_badge(ui: &mut egui::Ui) -> egui::Response {
+    ui.add(Label::new(RichText::new(format!("{CLOUD_OFF}   Hors ligne")).color(TEXT)).sense(Sense::click()))
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text("Cliquer pour réessayer la connexion")
+}
 
 /// Bouton plein aux coins arrondis, avec un léger éclaircissement au survol.
 fn action_button(
@@ -2394,6 +2620,16 @@ fn bytes(n: u64) -> String {
 
 fn apply_theme(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
+    // Icônes Lucide : police de secours, après les polices de texte.
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "lucide".into(),
+        std::sync::Arc::new(egui::FontData::from_static(crate::icons::FONT)),
+    );
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        fonts.families.entry(family).or_default().push("lucide".into());
+    }
+    ctx.set_fonts(fonts);
     ctx.all_styles_mut(|style| {
         for (text_style, font) in style.text_styles.iter_mut() {
             font.size = match text_style {

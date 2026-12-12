@@ -60,6 +60,10 @@ impl Paths {
     pub fn game_session_file(&self) -> PathBuf {
         self.root.join("game-session.json")
     }
+    /// Compte gardé pour le mode hors ligne (profil, jeux connus, empreinte du mot de passe).
+    pub fn saved_account_file(&self) -> PathBuf {
+        self.root.join("compte.json")
+    }
     fn session_file(&self) -> PathBuf {
         self.root.join("session.json")
     }
@@ -98,6 +102,10 @@ pub struct Settings {
     /// Dernière version vers laquelle une mise à jour automatique a été tentée : évite de
     /// recommencer en boucle si elle n'a pas abouti.
     pub last_auto_update: Option<String>,
+    /// « Se souvenir de moi » : la session et le compte restent sur cet ordinateur.
+    pub remember_me: bool,
+    /// Nom saisi à la dernière connexion, prérempli sur l'écran de connexion.
+    pub last_login: String,
 }
 
 impl Default for Settings {
@@ -108,6 +116,8 @@ impl Default for Settings {
             auto_update_games: false,
             minimize_on_launch: false,
             last_auto_update: None,
+            remember_me: true,
+            last_login: String::new(),
         }
     }
 }

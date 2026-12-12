@@ -13,6 +13,9 @@ use crate::config::{Paths, Session};
 pub struct ApiFail {
     /// Vrai quand la session n'est plus valide (il faut se reconnecter).
     pub unauthorized: bool,
+    /// Vrai quand le serveur est injoignable (pas de réseau, serveur arrêté) : on peut
+    /// continuer hors ligne.
+    pub offline: bool,
     pub message: String,
 }
 
@@ -20,6 +23,7 @@ impl ApiFail {
     pub fn msg(message: impl Into<String>) -> Self {
         Self {
             unauthorized: false,
+            offline: false,
             message: message.into(),
         }
     }
@@ -27,8 +31,8 @@ impl ApiFail {
 
 impl From<reqwest::Error> for ApiFail {
     fn from(e: reqwest::Error) -> Self {
-        if e.is_connect() || e.is_timeout() {
-            Self::msg("Impossible de joindre le serveur.")
+        if e.is_connect() || e.is_timeout() || e.is_request() {
+            Self { offline: true, ..Self::msg("Impossible de joindre le serveur.") }
         } else {
             Self::msg(format!("Erreur réseau : {e}"))
         }
@@ -77,10 +81,16 @@ impl Api {
         Self::json(self.http.get(format!("{}/api/auth/service-key", self.base))
             .timeout(std::time::Duration::from_secs(10)).send().await?).await
     }
-    pub fn with_auth(mut self, auth: &AuthResponse, paths: &Paths) -> Self {
-        self.paths=Some(paths.clone());
+    /// Session obtenue à la connexion. Avec `paths`, elle est gardée sur cet ordinateur
+    /// (« Se souvenir de moi ») ; sans, elle ne vit que le temps de l'ouverture du Hub.
+    pub fn with_auth(mut self, auth: &AuthResponse, paths: Option<&Paths>) -> Self {
+        self.paths=paths.cloned();
         self.save_session(auth);
         self
+    }
+    /// Vrai si une session (jeton de compte) est ouverte.
+    pub fn has_session(&self) -> bool {
+        self.session.lock().expect("session").token.is_some()
     }
     fn save_session(&self, auth: &AuthResponse) {
         let value=Session { token:Some(auth.token.clone()),refresh_token:auth.refresh_token.clone(),expires_at:auth.expires_at };
@@ -88,9 +98,13 @@ impl Api {
         *self.session.lock().expect("session")=value;
     }
     async fn ensure_fresh(&self)->ApiResult<()> {
+        self.refresh(false).await
+    }
+    /// Renouvelle le jeton s'il expire bientôt, ou tout de suite avec `force`.
+    async fn refresh(&self, force: bool)->ApiResult<()> {
         let _lock=self.refresh_lock.lock().await;
         let session=self.session.lock().expect("session").clone();
-        if session.expires_at.is_none_or(|exp| exp>chrono::Utc::now().timestamp()+60) {return Ok(());}
+        if !force && session.expires_at.is_none_or(|exp| exp>chrono::Utc::now().timestamp()+60) {return Ok(());}
         let Some(refresh)=session.refresh_token else {return Ok(());};
         let response=self.http.post(format!("{}/api/auth/refresh",self.base))
             .json(&serde_json::json!({"refresh_token":refresh})).send().await?;
@@ -135,6 +149,8 @@ impl Api {
             .unwrap_or_else(|_| format!("Le serveur a répondu {status}."));
         Err(ApiFail {
             unauthorized: status == StatusCode::UNAUTHORIZED,
+            // Le frontal répond 502/503/504 quand le serveur du Hub est arrêté.
+            offline: matches!(status.as_u16(), 502..=504),
             message,
         })
     }
@@ -155,7 +171,18 @@ impl Api {
 
     pub async fn me(&self) -> ApiResult<User> {
         self.ensure_fresh().await?;
-        Self::json(self.get("/api/auth/me").send().await?).await
+        match Self::json(self.get("/api/auth/me").send().await?).await {
+            // Jeton refusé (session gardée depuis longtemps) : on le renouvelle une fois
+            // avant de demander au joueur de se reconnecter.
+            Err(e) if e.unauthorized && self.has_refresh_token() => {
+                self.refresh(true).await?;
+                Self::json(self.get("/api/auth/me").send().await?).await
+            }
+            result => result,
+        }
+    }
+    fn has_refresh_token(&self) -> bool {
+        self.session.lock().expect("session").refresh_token.is_some()
     }
 
     fn authed(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
