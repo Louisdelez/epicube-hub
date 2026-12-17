@@ -106,6 +106,8 @@ pub struct Settings {
     pub remember_me: bool,
     /// Nom saisi à la dernière connexion, prérempli sur l'écran de connexion.
     pub last_login: String,
+    /// Jeux en alpha dont l'avertissement au lancement ne doit plus s'afficher.
+    pub alpha_notice_hidden: Vec<String>,
 }
 
 impl Default for Settings {
@@ -118,6 +120,7 @@ impl Default for Settings {
             last_auto_update: None,
             remember_me: true,
             last_login: String::new(),
+            alpha_notice_hidden: Vec::new(),
         }
     }
 }

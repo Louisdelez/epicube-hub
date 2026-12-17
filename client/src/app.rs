@@ -243,6 +243,8 @@ pub struct HubApp {
     /// Aide au développement : EPICUBE_HUB_CAPTURE=fichier.ppm enregistre une capture de la
     /// fenêtre quelques secondes après le démarrage.
     capture: Option<(std::path::PathBuf, Instant, bool)>,
+    /// Avertissement avant de lancer un jeu en alpha : le jeu, et la case « ne plus afficher ».
+    alpha_notice: Option<(String, bool)>,
 }
 
 impl HubApp {
@@ -279,6 +281,8 @@ impl HubApp {
             offline: false,
             offline_password: None,
             last_reconnect: Instant::now(),
+            // Aide au développement : EPICUBE_HUB_OUVRIR=alpha:jeu ouvre l'avertissement alpha de ce jeu.
+            alpha_notice: std::env::var("EPICUBE_HUB_OUVRIR").ok().and_then(|v| v.strip_prefix("alpha:").map(|s| (s.to_string(), false))),
             capture: std::env::var_os("EPICUBE_HUB_CAPTURE").map(|p| (p.into(), Instant::now(), false)),
             screen: Screen::Auth,
             paths,
@@ -846,6 +850,18 @@ impl HubApp {
     /// Lance un jeu. On obtient d'abord la session de jeu du compte, pour que le joueur
     /// y soit connecté sans rien saisir.
     fn play(&mut self, slug: &str) {
+        if self.running.contains(slug) || !self.installed.games.contains_key(slug) {
+            return;
+        }
+        // Jeu en alpha : on prévient d'abord, sauf si le joueur a demandé à ne plus le voir.
+        if stage(slug) == Stage::Alpha && !self.settings.alpha_notice_hidden.iter().any(|s| s == slug) {
+            self.alpha_notice = Some((slug.to_string(), false));
+            return;
+        }
+        self.start_game(slug);
+    }
+
+    fn start_game(&mut self, slug: &str) {
         if self.running.contains(slug) || !self.installed.games.contains_key(slug) {
             return;
         }
@@ -1582,6 +1598,7 @@ impl HubApp {
         let ctx = ui.ctx().clone();
         self.details_modal(&ctx, &games);
         self.uninstall_modal(&ctx, &games);
+        self.alpha_modal(&ctx, &games);
         self.report_modal(&ctx, &games);
         self.toast(&ctx);
 
@@ -2108,6 +2125,54 @@ impl HubApp {
         }
     }
 
+    /// Avertissement avant de lancer un jeu en alpha.
+    fn alpha_modal(&mut self, ctx: &egui::Context, games: &[GameInfo]) {
+        let Some((slug, mut hide)) = self.alpha_notice.clone() else {
+            return;
+        };
+        let name = games
+            .iter()
+            .find(|g| g.slug == slug)
+            .map(|g| g.name.clone())
+            .unwrap_or_else(|| slug.clone());
+        let mut done = false;
+        let modal = egui::Modal::new(egui::Id::unique("alpha_notice"))
+            .frame(modal_frame())
+            .show(ctx, |ui| {
+                ui.set_width(380.0);
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                ui.horizontal(|ui| {
+                    stage_badge(ui.painter(), ui.cursor().min + egui::vec2(0.0, 4.0), Stage::Alpha);
+                    ui.add_space(62.0);
+                    ui.label(RichText::new(&name).size(20.0).strong().color(TEXT));
+                });
+                ui.label(
+                    RichText::new(
+                        "Ce jeu n'en est qu'à ses premières bases. Il n'est probablement pas encore jouable.",
+                    )
+                    .color(MUTED),
+                );
+                ui.add_space(6.0);
+                ui.checkbox(&mut hide, RichText::new("Ne plus afficher ce message").color(TEXT));
+                ui.add_space(10.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    done = action_button(ui, "Terminer", ACCENT, ON_ACCENT, egui::vec2(130.0, 38.0), true).clicked();
+                });
+            });
+        if done {
+            self.alpha_notice = None;
+            if hide && !self.settings.alpha_notice_hidden.contains(&slug) {
+                self.settings.alpha_notice_hidden.push(slug.clone());
+                self.settings.save(&self.paths);
+            }
+            self.start_game(&slug);
+        } else if modal.should_close() {
+            self.alpha_notice = None;
+        } else {
+            self.alpha_notice = Some((slug, hide));
+        }
+    }
+
     fn uninstall_modal(&mut self, ctx: &egui::Context, games: &[GameInfo]) {
         let Some(slug) = self.confirm_uninstall.clone() else {
             return;
@@ -2576,6 +2641,30 @@ fn paint_cover(ui: &egui::Ui, rect: egui::Rect, game: &GameInfo, hovered: bool) 
     if hovered {
         ui.painter().rect_filled(rect, top, Color32::from_white_alpha(14));
     }
+    stage_badge(ui.painter(), rect.min + egui::vec2(12.0, 12.0), stage(&game.slug));
+}
+
+/// Avancement d'un jeu : Epicube Craft est en bêta, les autres en alpha.
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    Alpha,
+    Beta,
+}
+
+fn stage(slug: &str) -> Stage {
+    if slug == "epicube-craft" { Stage::Beta } else { Stage::Alpha }
+}
+
+/// Bandeau « ALPHA » (jaune) ou « BETA » (rouge), coin haut gauche en `at`.
+fn stage_badge(painter: &egui::Painter, at: egui::Pos2, stage: Stage) {
+    let (text, fill, color) = match stage {
+        Stage::Alpha => ("ALPHA", Color32::from_rgb(250, 204, 21), Color32::from_rgb(10, 10, 10)),
+        Stage::Beta => ("BETA", Color32::from_rgb(220, 38, 38), Color32::WHITE),
+    };
+    let galley = painter.layout_no_wrap(text.into(), egui::FontId::proportional(11.5), color);
+    let rect = egui::Rect::from_min_size(at, galley.size() + egui::vec2(16.0, 8.0));
+    painter.rect_filled(rect, CornerRadius::same(RADIUS), fill);
+    painter.galley(rect.min + egui::vec2(8.0, 4.0), galley, color);
 }
 
 fn modal_frame() -> Frame {
