@@ -40,6 +40,8 @@ l'écran de connexion (« Réglages du serveur »).
 - **Amis** : une seule liste d'amis pour l'application et les jeux, avec demandes, présence en
   ligne et messages ; les amis rejoignent les parties privées.
 - **Site web** : téléchargement de l'application, connexion et gestion du compte.
+- **Panneau d'administration** : charge du serveur, joueurs, téléchargements, installations, parties
+  en direct, jeux, rapports et modération, sur admin.epicube.ch.
 - **Mise à jour automatique de l'application** : chaque nouvelle release GitHub s'installe
   toute seule chez les joueurs.
 
@@ -71,6 +73,7 @@ schéma PostgreSQL `epicube_hub`, et les archives de jeux dans `data/storage/`. 
 - [Un seul compte, partout : brancher un jeu](docs/comptes.md)
 - [Parties en ligne, relais et amis](docs/parties.md)
 - [Rapports de plantage et de problème](docs/rapports.md)
+- [Panneau d'administration (admin.epicube.ch)](docs/administration.md)
 - [Développement, architecture et publication d'une version](docs/developpement.md)
 
 ## Organisation du projet
@@ -79,7 +82,7 @@ schéma PostgreSQL `epicube_hub`, et les archives de jeux dans `data/storage/`. 
 |---|---|
 | `client/` | L'application : interface native rendue avec wgpu (egui / eframe). |
 | `server/` | Le serveur HTTP (axum) : comptes, catalogue, bibliothèques, synchronisation GitHub, site web. |
-| `web/` | Le site web : accueil et téléchargement, connexion, compte. |
+| `web/` | Le site web : accueil et téléchargement, connexion, compte ; `web/admin/` : le panneau d'administration. |
 | `publish/` | Outil en ligne de commande pour publier des jeux et des versions de l'application. |
 | `shared/` | Types échangés entre l'application, le serveur et l'outil de publication. |
 

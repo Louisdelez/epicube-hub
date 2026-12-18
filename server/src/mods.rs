@@ -3,7 +3,6 @@
 
 use axum::{
     extract::{Multipart, Path, State},
-    http::HeaderMap,
     response::Response,
     Json,
 };
@@ -12,7 +11,8 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::{
-    admin::{check_ident, receive_upload, require_admin},
+    admin::{check_ident, receive_upload},
+    panel::{log, Admin},
     error::{AppError, AppResult},
     games::serve_file,
     AppState,
@@ -55,6 +55,7 @@ pub async fn download(State(state): State<AppState>, Path((game, slug)): Path<(S
     .fetch_optional(&state.db)
     .await?;
     let (file_path, version) = row.ok_or_else(|| AppError::not_found("Mod introuvable."))?;
+    crate::telemetry::record(&state, "mod", &game, &slug, "", "", None).await;
     serve_file(&state.storage_dir.join(file_path), &format!("{slug}-{version}.zip")).await
 }
 
@@ -62,11 +63,10 @@ pub async fn download(State(state): State<AppState>, Path((game, slug)): Path<(S
 /// `author` (optionnels), `file` (archive .zip du mod).
 pub async fn publish(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    admin: Admin,
     Path(game): Path<String>,
     multipart: Multipart,
 ) -> AppResult<Json<Value>> {
-    require_admin(&state, &headers)?;
     check_ident("Identifiant de jeu", &game)?;
     let game_id: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM games WHERE slug = $1")
         .bind(&game)
@@ -114,7 +114,7 @@ pub async fn publish(
         .bind(&upload.sha256)
         .execute(&state.db)
         .await?;
-        tracing::info!("mod publié : {game}/{slug} {version}");
+        log(&state, &admin, "mod publié", &format!("{game}/{slug}"), version).await;
         Ok(Json(json!({
             "ok": true, "game": game, "id": slug, "version": version,
             "size_bytes": upload.size_bytes, "sha256": upload.sha256,
@@ -129,10 +129,9 @@ pub async fn publish(
 
 pub async fn delete(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    admin: Admin,
     Path((game, slug)): Path<(String, String)>,
 ) -> AppResult<Json<Value>> {
-    require_admin(&state, &headers)?;
     check_ident("Identifiant de jeu", &game)?;
     check_ident("Identifiant de mod", &slug)?;
     let res = sqlx::query("DELETE FROM mods m USING games g WHERE g.id = m.game_id AND g.slug = $1 AND m.slug = $2")
@@ -144,5 +143,6 @@ pub async fn delete(
         return Err(AppError::not_found("Mod introuvable."));
     }
     let _ = tokio::fs::remove_file(state.storage_dir.join(format!("mods/{game}/{slug}.zip"))).await;
+    log(&state, &admin, "mod supprimé", &format!("{game}/{slug}"), "").await;
     Ok(Json(json!({ "ok": true })))
 }

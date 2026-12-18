@@ -143,6 +143,7 @@ pub async fn download_game(
     .await?;
     let (file_path, version, download_url) =
         row.ok_or_else(|| AppError::not_found("Aucune version disponible pour ce jeu."))?;
+    crate::telemetry::record(&state, "download", &slug, &version, &q.platform, q.arch.as_deref().unwrap_or(""), Some(user_id)).await;
     // Archive hébergée ailleurs (GitHub) : on y renvoie le client.
     if let Some(url) = download_url {
         return Ok(axum::response::Redirect::temporary(&url).into_response());
@@ -249,6 +250,7 @@ pub async fn hub_download(
     let r = latest_release(&state, &q.platform)
         .await?
         .ok_or_else(|| AppError::not_found("Aucune version d'Epicube Hub publiée."))?;
+    crate::telemetry::record(&state, "download", "epicube-hub", &r.version, &q.platform, q.arch.as_deref().unwrap_or(""), None).await;
     // Exécutable hébergé sur GitHub : on y renvoie l'application.
     if let Some(url) = &r.download_url {
         return Ok(axum::response::Redirect::temporary(url).into_response());

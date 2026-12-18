@@ -46,6 +46,57 @@ impl Presence {
             (None, None) => (false, "Hors ligne".into()),
         }
     }
+
+    /// (en ligne, dont en jeu), pour le panneau d'administration.
+    pub fn counts(&self) -> (usize, usize) {
+        let all = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        let fresh = |places: &std::collections::HashMap<String, (String, std::time::Instant)>, place: &str| {
+            places.get(place).is_some_and(|(_, at)| at.elapsed() < PRESENCE)
+        };
+        let online = all.values().filter(|p| fresh(p, "hub") || fresh(p, "game")).count();
+        let in_game = all.values().filter(|p| fresh(p, "game")).count();
+        (online, in_game)
+    }
+
+    pub fn online_ids(&self) -> Vec<Uuid> {
+        let all = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        all.iter().filter(|(_, p)| p.values().any(|(_, at)| at.elapsed() < PRESENCE)).map(|(id, _)| *id).collect()
+    }
+
+    /// Ce que l'on sait d'un compte en ce moment.
+    pub fn of_user(&self, user: Uuid) -> Value {
+        let (online, status) = self.of(user);
+        json!({ "online": online, "status": status })
+    }
+
+    /// Chacun de ceux qui sont en ligne : (compte, endroit, ce qu'on en dit, secondes depuis le signe de vie).
+    /// Un compte en jeu n'apparaît qu'une fois, en jeu.
+    pub fn snapshot(&self) -> Vec<(Uuid, String, String, u64)> {
+        let all = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out: Vec<(Uuid, String, String, u64)> = all
+            .iter()
+            .filter_map(|(id, places)| {
+                let pick = |place: &str| places.get(place).filter(|(_, at)| at.elapsed() < PRESENCE).map(|(label, at)| (place.to_string(), label.clone(), at.elapsed().as_secs()));
+                pick("game").or_else(|| pick("hub")).map(|(place, label, secs)| (*id, place, label, secs))
+            })
+            .collect();
+        out.sort_by(|a, b| a.1.cmp(&b.1).then(a.2.cmp(&b.2)));
+        out
+    }
+
+    /// Nombre de comptes en jeu dans ce jeu (d'après le nom que le jeu donne).
+    pub fn playing(&self, game_name: &str) -> usize {
+        let all = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        let name = game_name.to_lowercase();
+        all.values()
+            .filter(|p| p.get("game").is_some_and(|(label, at)| at.elapsed() < PRESENCE && !label.is_empty() && (label.to_lowercase() == name || name.contains(&label.to_lowercase()) || label.to_lowercase().contains(&name))))
+            .count()
+    }
+
+    /// Le compte n'est plus en ligne (suspendu).
+    pub fn forget(&self, user: Uuid) {
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).remove(&user);
+    }
 }
 
 /// Le compte qui parle, reconnu à son jeton de jeu.
@@ -211,17 +262,22 @@ pub struct Here {
 pub async fn presence(State(state): State<AppState>, Player(me): Player, Json(body): Json<Here>) -> AppResult<Json<Value>> {
     let place = if body.place == "game" { "game" } else { "hub" };
     let label: String = body.label.trim().chars().filter(|c| !c.is_control()).take(40).collect();
-    let mut all = state.presence.seen.lock().unwrap_or_else(|e| e.into_inner());
-    all.retain(|_, places| {
-        places.retain(|_, (_, at)| at.elapsed() < PRESENCE);
-        !places.is_empty()
-    });
-    if body.gone {
-        if let Some(places) = all.get_mut(&me) {
-            places.remove(place);
+    {
+        let mut all = state.presence.seen.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|_, places| {
+            places.retain(|_, (_, at)| at.elapsed() < PRESENCE);
+            !places.is_empty()
+        });
+        if body.gone {
+            if let Some(places) = all.get_mut(&me) {
+                places.remove(place);
+            }
+        } else {
+            all.entry(me).or_default().insert(place.to_string(), (label, std::time::Instant::now()));
         }
-    } else {
-        all.entry(me).or_default().insert(place.to_string(), (label, std::time::Instant::now()));
+    }
+    if !body.gone {
+        crate::auth::touch(&state, me).await;
     }
     Ok(Json(json!({ "ok": true })))
 }

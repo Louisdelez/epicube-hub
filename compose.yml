@@ -15,6 +15,9 @@ services:
       HUB_GITHUB_REPO: ${HUB_GITHUB_REPO:-Louisdelez/epicube-hub}
       # Relais des parties hébergées chez les joueurs : adresse que les joueurs composent.
       RELAY_PUBLIC: ${RELAY_PUBLIC:-}
+      # Panneau d'administration : comptes toujours administrateurs, services surveillés.
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-}
+      MONITOR_URLS: ${MONITOR_URLS:-}
     volumes:
       - ./data/storage:/data/storage
     ports:

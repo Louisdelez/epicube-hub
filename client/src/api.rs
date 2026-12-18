@@ -235,6 +235,25 @@ impl Api {
         Ok(())
     }
 
+    /// Signale ce qui vient d'arriver à un jeu : « install », « update », « uninstall » ou « launch ».
+    pub async fn track(&self, event: &str, game: &str, version: &str) -> ApiResult<()> {
+        if !self.has_session() {
+            return Ok(());
+        }
+        self.ensure_fresh().await?;
+        let body = serde_json::json!({
+            "event": event, "game": game, "version": version,
+            "platform": current_platform(), "arch": current_arch(),
+        });
+        let res = self.authed(self.http.post(format!("{}/api/telemetry", self.base))).json(&body)
+            .timeout(std::time::Duration::from_secs(15)).send().await?;
+        // Un serveur plus ancien ne connaît pas cette adresse : sans importance.
+        if res.status() != StatusCode::NOT_FOUND {
+            Self::ok(res).await?;
+        }
+        Ok(())
+    }
+
     /// Amis du compte, avec leur présence, et demandes en attente.
     pub async fn friends(&self) -> ApiResult<FriendList> {
         self.ensure_fresh().await?;

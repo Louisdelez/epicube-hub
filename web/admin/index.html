@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Administration · Epicube</title>
+  <link rel="icon" href="/favicon.png" type="image/png">
+  <link rel="stylesheet" href="/admin/assets/admin.css">
+  <script src="/admin/assets/admin.js" defer></script>
+</head>
+<body>
+  <!-- Connexion -->
+  <main class="login" id="login" hidden>
+    <form class="login-card" id="login-form" autocomplete="on">
+      <div class="login-brand"><img src="/favicon.png" alt=""><span>Epicube</span><em>Admin</em></div>
+      <h1>Connexion</h1>
+      <p class="muted">Réservé aux administrateurs d'Epicube.</p>
+      <div id="login-account">
+        <label class="field"><span>Pseudo ou e-mail</span><input name="login" autocomplete="username" required></label>
+        <label class="field"><span>Mot de passe</span><input name="password" type="password" autocomplete="current-password" required></label>
+      </div>
+      <div id="login-token" hidden>
+        <label class="field"><span>Jeton d'administration</span><input name="token" type="password" autocomplete="off"></label>
+      </div>
+      <p class="form-error" id="login-error" hidden></p>
+      <button class="btn primary block" type="submit">Se connecter</button>
+      <button class="link-btn" type="button" id="login-switch">Utiliser le jeton d'administration</button>
+    </form>
+  </main>
+
+  <!-- Application -->
+  <div class="app" id="app" hidden>
+    <aside class="sidebar" id="sidebar">
+      <a class="brand" href="#/"><img src="/favicon.png" alt=""><span>Epicube</span><em>Admin</em></a>
+      <button class="search-trigger" id="open-palette" type="button">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="6"/><path d="m14 14 4 4"/></svg>
+        <span>Rechercher</span><kbd>⌘K</kbd>
+      </button>
+      <nav class="nav" id="nav" aria-label="Sections"></nav>
+      <div class="me" id="me"></div>
+    </aside>
+    <div class="main">
+      <header class="topbar">
+        <button class="icon-btn menu-btn" id="menu-btn" type="button" aria-label="Menu">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14"/></svg>
+        </button>
+        <div class="crumbs" id="crumbs"></div>
+        <div class="top-actions" id="top-actions"></div>
+        <span class="fresh" id="fresh" title="Actualisation automatique"></span>
+      </header>
+      <main class="page" id="page" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
+  <aside class="drawer" id="drawer" hidden aria-modal="true" role="dialog" tabindex="-1"></aside>
+  <dialog class="modal" id="modal"></dialog>
+  <dialog class="palette" id="palette">
+    <input id="palette-input" placeholder="Aller à une page, chercher un joueur ou un jeu…" autocomplete="off">
+    <ul id="palette-list" role="listbox"></ul>
+  </dialog>
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+  <div class="tooltip" id="tooltip" hidden></div>
+</body>
+</html>

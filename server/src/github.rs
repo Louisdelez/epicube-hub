@@ -93,7 +93,7 @@ fn version_from_tag(tag: &str) -> Result<String> {
     Ok(version)
 }
 
-fn request(state: &AppState, url: &str) -> reqwest::RequestBuilder {
+pub(crate) fn request(state: &AppState, url: &str) -> reqwest::RequestBuilder {
     let mut req = state
         .http
         .get(url)

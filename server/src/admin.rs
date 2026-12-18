@@ -5,10 +5,9 @@ use std::{collections::HashMap, path::PathBuf};
 
 use axum::{
     extract::{Multipart, Path, State},
-    http::HeaderMap,
     Json,
 };
-use epicube_hub_shared::{GithubLinkRequest, UpsertGameRequest, ADMIN_HEADER};
+use epicube_hub_shared::{GithubLinkRequest, UpsertGameRequest};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
@@ -18,28 +17,9 @@ use crate::{
     error::{AppError, AppResult},
     games::check_platform,
     github,
+    panel::{log, Admin},
     AppState,
 };
-
-pub fn require_admin(state: &AppState, headers: &HeaderMap) -> AppResult<()> {
-    let given = headers
-        .get(ADMIN_HEADER)
-        .map(|v| v.as_bytes())
-        .unwrap_or_default();
-    let expected = state.admin_token.as_bytes();
-    // Comparaison en temps constant.
-    let equal = given.len() == expected.len()
-        && given
-            .iter()
-            .zip(expected)
-            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-            == 0;
-    if equal {
-        Ok(())
-    } else {
-        Err(AppError::Unauthorized("Jeton administrateur invalide.".into()))
-    }
-}
 
 /// Identifiant sûr à utiliser dans un chemin de fichier.
 pub(crate) fn check_ident(kind: &str, value: &str) -> AppResult<()> {
@@ -165,10 +145,9 @@ fn conflict_or_internal(e: sqlx::Error, msg: &str) -> AppError {
 
 pub async fn upsert_game(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    admin: Admin,
     Json(req): Json<UpsertGameRequest>,
 ) -> AppResult<Json<Value>> {
-    require_admin(&state, &headers)?;
     check_ident("Identifiant de jeu", &req.slug)?;
     if req.name.trim().is_empty() {
         return Err(AppError::bad("Le nom du jeu est requis."));
@@ -183,16 +162,15 @@ pub async fn upsert_game(
     .bind(&req.description)
     .execute(&state.db)
     .await?;
-    tracing::info!("jeu enregistré : {}", req.slug);
+    log(&state, &admin, "jeu enregistré", &req.slug, req.name.trim()).await;
     Ok(Json(json!({ "ok": true, "slug": req.slug })))
 }
 
 pub async fn delete_game(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    admin: Admin,
     Path(slug): Path<String>,
 ) -> AppResult<Json<Value>> {
-    require_admin(&state, &headers)?;
     check_ident("Identifiant de jeu", &slug)?;
     let res = sqlx::query("DELETE FROM games WHERE slug = $1")
         .bind(&slug)
@@ -202,17 +180,17 @@ pub async fn delete_game(
         return Err(AppError::not_found("Jeu introuvable."));
     }
     let _ = tokio::fs::remove_dir_all(state.storage_dir.join("games").join(&slug)).await;
+    log(&state, &admin, "jeu supprimé", &slug, "").await;
     Ok(Json(json!({ "ok": true })))
 }
 
 /// Lie un jeu aux releases d'un dépôt GitHub, puis lance une première synchronisation.
 pub async fn link_github(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    admin: Admin,
     Path(slug): Path<String>,
     Json(req): Json<GithubLinkRequest>,
 ) -> AppResult<Json<Value>> {
-    require_admin(&state, &headers)?;
     check_ident("Identifiant de jeu", &slug)?;
 
     let repo = req.repo.trim().trim_end_matches(".git");
@@ -258,6 +236,7 @@ pub async fn link_github(
         return Err(AppError::not_found("Jeu introuvable : créez d'abord sa fiche."));
     }
 
+    log(&state, &admin, "jeu lié à GitHub", &slug, repo).await;
     let game = github::linked_games(&state, Some(&slug))
         .await?
         .into_iter()
@@ -277,11 +256,10 @@ pub async fn link_github(
 /// Champs : `version`, `platform`, `executable`, `changelog` (optionnel), `file` (archive .zip).
 pub async fn upload_game_version(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    admin: Admin,
     Path(slug): Path<String>,
     multipart: Multipart,
 ) -> AppResult<Json<Value>> {
-    require_admin(&state, &headers)?;
     check_ident("Identifiant de jeu", &slug)?;
     let game_id: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM games WHERE slug = $1")
         .bind(&slug)
@@ -336,7 +314,7 @@ pub async fn upload_game_version(
         .await
         .map_err(|e| conflict_or_internal(e, already))?;
 
-        tracing::info!("version publiée : {slug} {version} ({platform})");
+        log(&state, &admin, "version publiée", &slug, &format!("{version} ({platform})")).await;
         Ok(Json(json!({
             "ok": true, "slug": slug, "version": version, "platform": platform,
             "size_bytes": upload.size_bytes, "sha256": upload.sha256,
@@ -352,10 +330,9 @@ pub async fn upload_game_version(
 /// Champs : `version` (semver), `platform`, `notes` (optionnel), `file` (binaire d'Epicube Hub).
 pub async fn upload_hub(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    admin: Admin,
     multipart: Multipart,
 ) -> AppResult<Json<Value>> {
-    require_admin(&state, &headers)?;
     let upload = receive_upload(&state, multipart).await?;
     let result: AppResult<Json<Value>> = async {
         let version = upload.field("version")?;
@@ -398,7 +375,7 @@ pub async fn upload_hub(
         .await
         .map_err(|e| conflict_or_internal(e, already))?;
 
-        tracing::info!("Epicube Hub publié : {version} ({platform})");
+        log(&state, &admin, "Epicube Hub publié", version, platform).await;
         Ok(Json(json!({
             "ok": true, "version": version, "platform": platform,
             "size_bytes": upload.size_bytes, "sha256": upload.sha256,

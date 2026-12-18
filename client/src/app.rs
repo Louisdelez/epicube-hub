@@ -879,6 +879,15 @@ impl HubApp {
         });
     }
 
+    /// Signale au serveur ce qui arrive à un jeu (installation, mise à jour, lancement…), pour les
+    /// statistiques de l'administration. Sans connexion, tant pis : rien n'est retenté.
+    fn track(&self, event: &'static str, slug: &str, version: &str) {
+        let (api, slug, version) = (self.api.clone(), slug.to_string(), version.to_string());
+        self.backend.rt.spawn(async move {
+            let _ = api.track(event, &slug, &version).await;
+        });
+    }
+
     fn launch(&mut self, slug: &str, session: Option<GameSession>) {
         let Some(game) = self.installed.games.get(slug) else {
             self.running.remove(slug);
@@ -889,6 +898,7 @@ impl HubApp {
         env.push((game_auth::HUB_ENV, self.settings.server_url.as_str()));
         match installer::launch_game(&self.paths, slug, game, &env) {
             Ok(mut child) => {
+                self.track("launch", slug, &game.version);
                 if self.settings.minimize_on_launch {
                     self.backend
                         .emitter
@@ -1161,6 +1171,8 @@ impl HubApp {
                     self.ops.remove(&slug);
                     match result {
                         Ok(game) => {
+                            let event = if self.installed.games.contains_key(&slug) { "update" } else { "install" };
+                            self.track(event, &slug, &game.version);
                             self.installed.games.insert(slug, game);
                             self.installed.save(&self.paths);
                         }
@@ -1171,7 +1183,9 @@ impl HubApp {
                     self.ops.remove(&slug);
                     match result {
                         Ok(()) => {
-                            self.installed.games.remove(&slug);
+                            if let Some(game) = self.installed.games.remove(&slug) {
+                                self.track("uninstall", &slug, &game.version);
+                            }
                             self.installed.save(&self.paths);
                         }
                         Err(e) => self.notice = Some(format!("Désinstallation échouée : {e}")),

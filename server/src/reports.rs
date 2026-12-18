@@ -3,7 +3,6 @@
 
 use axum::{
     extract::{Path, Query, State},
-    http::HeaderMap,
     Json,
 };
 use epicube_hub_shared::{
@@ -14,7 +13,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::{
-    admin::require_admin,
+    panel::{log, Admin},
     auth::AuthUser,
     error::{AppError, AppResult},
     AppState,
@@ -170,10 +169,9 @@ pub struct ListQuery {
 /// Les rapports les plus récents d'abord, sans leurs pièces jointes (plantage, journal).
 pub async fn list(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    _admin: Admin,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Vec<Report>>> {
-    require_admin(&state, &headers)?;
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT r.id, r.created_at, r.status, u.username, r.game, r.game_version, r.kind, \
                 r.hub_version, r.platform, r.arch, r.exit_code, r.message, \
@@ -192,10 +190,9 @@ pub async fn list(
 
 pub async fn show(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    _admin: Admin,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Report>> {
-    require_admin(&state, &headers)?;
     let row: Option<Row> = sqlx::query_as(
         "SELECT r.id, r.created_at, r.status, u.username, r.game, r.game_version, r.kind, \
                 r.hub_version, r.platform, r.arch, r.exit_code, r.message, r.crash, r.log \
@@ -210,11 +207,10 @@ pub async fn show(
 
 pub async fn set_status(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    admin: Admin,
     Path(id): Path<Uuid>,
     Json(req): Json<ReportStatusRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
-    require_admin(&state, &headers)?;
     if !REPORT_STATUSES.contains(&req.status.as_str()) {
         return Err(AppError::bad("Statut inconnu (attendu : ouvert ou traite)."));
     }
@@ -226,19 +222,20 @@ pub async fn set_status(
     if done.rows_affected() == 0 {
         return Err(AppError::not_found("Rapport introuvable."));
     }
+    log(&state, &admin, "rapport classé", &id.to_string(), &req.status).await;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 pub async fn delete(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    admin: Admin,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<serde_json::Value>> {
-    require_admin(&state, &headers)?;
     let done = sqlx::query("DELETE FROM reports WHERE id = $1").bind(id).execute(&state.db).await?;
     if done.rows_affected() == 0 {
         return Err(AppError::not_found("Rapport introuvable."));
     }
+    log(&state, &admin, "rapport supprimé", &id.to_string(), "").await;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 

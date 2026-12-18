@@ -9,7 +9,10 @@ mod games;
 mod github;
 mod mods;
 mod gateway;
+mod metrics;
+mod panel;
 mod relay;
+mod telemetry;
 mod skins;
 mod reports;
 mod servers;
@@ -50,6 +53,12 @@ pub struct AppState {
     pub relay: Arc<relay::Relay>,
     /// Port d'écoute du relais, sur cette machine : la passerelle WebSocket s'y connecte.
     pub relay_port: u16,
+    /// Mesures pour le panneau d'administration.
+    pub metrics: Arc<metrics::Metrics>,
+    /// Panneau d'administration : sessions, administrateurs, chiffres de GitHub.
+    pub panel: Arc<panel::PanelState>,
+    /// Dépôt GitHub dont les releases fournissent l'application.
+    pub hub_repo: Option<Arc<str>>,
 }
 
 fn env(name: &str) -> anyhow::Result<String> {
@@ -113,8 +122,17 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!("RELAY_PUBLIC absent : pas de relais, les parties hébergées derrière une box ne seront pas joignables");
     }
 
+    // Dépôt dont les releases fournissent les mises à jour de l'application (vide : désactivé).
+    let hub_repo = std::env::var("HUB_GITHUB_REPO")
+        .unwrap_or_else(|_| "Louisdelez/epicube-hub".into())
+        .trim()
+        .to_string();
+    let metrics = Arc::new(metrics::Metrics::new(metrics::configured_services(&auth.health_url(), relay.public.is_some())));
     let state = AppState {
         db,
+        metrics,
+        panel: Arc::new(panel::PanelState::from_env()),
+        hub_repo: (!hub_repo.is_empty()).then(|| hub_repo.as_str().into()),
         auth,
         admin_token: admin_token.into(),
         account_key: Arc::new(account_key),
@@ -138,11 +156,7 @@ async fn main() -> anyhow::Result<()> {
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(120)
         .max(30);
-    // Dépôt dont les releases fournissent les mises à jour de l'application (vide : désactivé).
-    let hub_repo = std::env::var("HUB_GITHUB_REPO")
-        .unwrap_or_else(|_| "Louisdelez/epicube-hub".into())
-        .trim()
-        .to_string();
+    metrics::spawn_sampler(state.clone());
     github::spawn_sync_loop(
         state.clone(),
         std::time::Duration::from_secs(sync_seconds),
@@ -150,16 +164,34 @@ async fn main() -> anyhow::Result<()> {
     );
 
     let admin_routes = Router::new()
-        .route("/games", post(admin::upsert_game))
-        .route("/games/{slug}", delete(admin::delete_game))
         .route("/games/{slug}/versions", post(admin::upload_game_version))
-        .route("/games/{slug}/github", post(admin::link_github))
         .route("/games/{slug}/mods", post(mods::publish))
         .route("/games/{slug}/mods/{id}", delete(mods::delete))
         .route("/hub", post(admin::upload_hub))
         .route("/reports", get(reports::list))
         .route("/reports/{id}", get(reports::show).delete(reports::delete))
         .route("/reports/{id}/status", post(reports::set_status))
+        // Panneau d'administration (admin.epicube.ch).
+        .route("/session", post(panel::session))
+        .route("/me", get(panel::me))
+        .route("/overview", get(panel::overview))
+        .route("/metrics", get(panel::metrics))
+        .route("/system", get(panel::system))
+        .route("/users", get(panel::users))
+        .route("/users/{id}", get(panel::user).post(panel::update_user))
+        .route("/games", get(panel::games).post(admin::upsert_game))
+        .route("/games/{slug}", get(panel::game).delete(admin::delete_game))
+        .route("/games/{slug}/sync", post(panel::sync_game))
+        .route("/games/{slug}/github", post(admin::link_github).delete(panel::unlink_github))
+        .route("/games/{slug}/versions/{id}", delete(panel::delete_version))
+        .route("/downloads", get(panel::downloads))
+        .route("/live", get(panel::live))
+        .route("/live/servers/{id}", delete(panel::remove_server))
+        .route("/skins", get(panel::skins))
+        .route("/skins/{id}", delete(panel::delete_skin))
+        .route("/mods", get(panel::all_mods))
+        .route("/log", get(panel::journal))
+        .route("/admins", get(panel::admins).post(panel::grant))
         // Les archives de jeux peuvent être volumineuses : pas de limite de taille ici.
         .layer(DefaultBodyLimit::disable());
 
@@ -199,6 +231,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/games/{slug}/mods", get(mods::list))
         .route("/api/games/{slug}/mods/{id}/download", get(mods::download))
         .route("/api/reports", post(reports::create))
+        .route("/api/telemetry", post(telemetry::report))
         .route("/api/hub/latest", get(games::hub_latest))
         .route("/api/hub/download", get(games::hub_download))
         .nest("/api/admin", admin_routes)
@@ -207,6 +240,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/jouer", get(to_craft))
         .route("/jouer/", get(to_craft))
         .route("/jouer/{*rest}", get(to_craft))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), metrics::count_requests))
         .layer(TraceLayer::new_for_http())
         .with_state(state);
 

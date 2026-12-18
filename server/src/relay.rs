@@ -59,6 +59,11 @@ impl Relay {
     }
 
     /// Cette adresse de partie passe-t-elle bien par ce relais ? (« adresse#salle »)
+    /// Salles ouvertes en ce moment.
+    pub fn rooms(&self) -> usize {
+        self.rooms.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
     pub fn owns(&self, address: &str) -> bool {
         match (&self.public, address.split_once('#')) {
             (Some(public), Some((host, room))) => host == public && valid(room),

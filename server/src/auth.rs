@@ -98,8 +98,13 @@ async fn profile(state: &AppState, identity: Identity, preferred: Option<&str>) 
     let username = existing.map(|r| r.0).or_else(|| preferred.filter(|n| valid_username(n)).map(str::to_owned))
         .or_else(|| identity.user_metadata.get("username").and_then(Value::as_str).filter(|n| valid_username(n)).map(str::to_owned))
         .unwrap_or_else(|| format!("player_{}", &identity.id.simple().to_string()[..8]));
-    sqlx::query("INSERT INTO users(id,username,email) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET email=EXCLUDED.email")
-        .bind(identity.id).bind(&username).bind(&email).execute(&state.db).await.map_err(conflict)?;
+    let (suspended, reason): (bool, String) = sqlx::query_as("INSERT INTO users(id,username,email) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET email=EXCLUDED.email RETURNING suspended_at IS NOT NULL, suspended_reason")
+        .bind(identity.id).bind(&username).bind(&email).fetch_one(&state.db).await.map_err(conflict)?;
+    // Un compte suspendu depuis le panneau d'administration ne peut plus rien faire.
+    if suspended {
+        let why = if reason.is_empty() { String::new() } else { format!(" ({reason})") };
+        return Err(AppError::Forbidden(format!("Ce compte est suspendu{why}.")));
+    }
     Ok(User { id: identity.id, username, email })
 }
 fn conflict(e: sqlx::Error) -> AppError {
@@ -109,6 +114,7 @@ async fn session(state: &AppState, value: Value) -> AppResult<AuthResponse> {
     let token = value.get("access_token").and_then(Value::as_str).ok_or_else(|| AppError::Unauthorized("Session Supabase manquante.".into()))?.to_owned();
     let identity: Identity = serde_json::from_value(value.get("user").cloned().unwrap_or(Value::Null)).map_err(anyhow::Error::from)?;
     let user = profile(state, identity, None).await?;
+    touch(state, user.id).await;
     Ok(AuthResponse { token, user, refresh_token: value.get("refresh_token").and_then(Value::as_str).map(str::to_owned),
         expires_at: value.get("expires_at").and_then(Value::as_i64).or_else(|| value.get("expires_in").and_then(Value::as_i64).map(|s| chrono::Utc::now().timestamp()+s)), verification_required: false })
 }
@@ -195,6 +201,27 @@ pub async fn reset_password(State(state): State<AppState>, AuthUser(_): AuthUser
     valid_password(&req.password)?;
     state.auth.call(reqwest::Method::PUT,"user",Some(bearer(&headers)?),Some(json!({"password":req.password})),false).await?;
     Ok(Json(json!({"ok":true})))
+}
+
+/// Le compte est actif aujourd'hui : il compte parmi les joueurs actifs du jour.
+pub async fn touch(state: &AppState, id: Uuid) {
+    let r = sqlx::query("WITH seen AS (UPDATE users SET last_seen_at = now() WHERE id = $1) \
+                         INSERT INTO user_activity (user_id, day) VALUES ($1, (now() AT TIME ZONE $2)::date) ON CONFLICT DO NOTHING")
+        .bind(id).bind(crate::panel::TZ).execute(&state.db).await;
+    if let Err(e) = r { tracing::warn!("activité non notée : {e}"); }
+}
+
+/// Le compte d'une session Supabase, vérifiée auprès de Supabase.
+pub async fn verified_user(state: &AppState, token: &str) -> AppResult<Uuid> {
+    let identity = state.auth.identity(token).await?;
+    Ok(profile(state, identity, None).await?.id)
+}
+
+/// Adresse de contrôle de santé du service de comptes.
+impl SupabaseAuth {
+    pub fn health_url(&self) -> String {
+        self.url.join("health").map(|u| u.to_string()).unwrap_or_default()
+    }
 }
 
 /// L'identité est vérifiée auprès de Supabase, jamais par décodage d'un JWT non vérifié.

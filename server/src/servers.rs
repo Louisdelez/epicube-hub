@@ -106,6 +106,47 @@ pub struct Directory {
 }
 
 impl Directory {
+    /// (parties en cours, joueurs dans ces parties), tous jeux confondus.
+    pub fn counts(&self) -> (usize, usize) {
+        let all = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let live = all.values().filter(|e| e.seen.elapsed() < EXPIRY);
+        live.fold((0, 0), |(n, p), e| (n + 1, p + e.info.players as usize))
+    }
+
+    /// (parties, joueurs) d'un jeu.
+    pub fn counts_for(&self, game: &str) -> (usize, usize) {
+        let all = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let live = all.values().filter(|e| e.seen.elapsed() < EXPIRY && e.game == game);
+        live.fold((0, 0), |(n, p), e| (n + 1, p + e.info.players as usize))
+    }
+
+    /// Toutes les parties, telles que l'administration les voit (adresses comprises).
+    pub fn snapshot(&self, game: Option<&str>) -> Vec<Value> {
+        let all = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out: Vec<(u16, Value)> = all
+            .iter()
+            .filter(|(_, e)| e.seen.elapsed() < EXPIRY && game.is_none_or(|g| e.game == g))
+            .map(|(id, e)| {
+                let i = &e.info;
+                (i.players, json!({
+                    "id": id, "game": e.game, "name": i.name, "mode": i.mode_name, "tags": i.tags,
+                    "players": i.players, "max_players": i.max_players, "version": i.version, "protocol": i.protocol,
+                    "private": i.private, "mods": i.mods, "host_name": i.host_name, "owner": e.owner,
+                    "relayed": i.relay.is_some(), "reachable": e.reachable,
+                    "address": i.relay.clone().unwrap_or_else(|| address(e.host, i.port)),
+                    "seen_s": e.seen.elapsed().as_secs(),
+                }))
+            })
+            .collect();
+        out.sort_by(|a, b| b.0.cmp(&a.0));
+        out.into_iter().map(|(_, v)| v).collect()
+    }
+
+    /// Retire une partie de l'annuaire ; renvoie son nom.
+    pub fn remove_any(&self, id: &str) -> Option<String> {
+        self.entries.lock().unwrap_or_else(|e| e.into_inner()).remove(id).map(|e| e.info.name)
+    }
+
     /// Une partie de l'annuaire, joignable directement, répond-elle à cette adresse ?
     pub fn announced(&self, addr: &str) -> bool {
         let all = self.entries.lock().unwrap_or_else(|e| e.into_inner());
