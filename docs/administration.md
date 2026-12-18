@@ -48,7 +48,8 @@ Un compte suspendu ne peut plus se connecter : ni à l'application, ni au site, 
 
 ## Mise en ligne sur admin.epicube.ch
 
-Le serveur reconnaît le nom `admin.*` et y sert le panneau à la racine. Sur le frontal :
+En ligne depuis le 18 décembre 2026 (Hub `20261218-admin`). Le serveur reconnaît le nom `admin.*` et y
+sert le panneau à la racine. Ce qui a été fait, à refaire à l'identique pour un autre nom :
 
 1. DNS : `admin.epicube.ch`, même cible qu'`epicube.ch` ;
 2. Traefik : ajouter `admin.epicube.ch` à la règle `HostSNI` du routeur `epicube` ;
