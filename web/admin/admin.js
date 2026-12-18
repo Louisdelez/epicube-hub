@@ -1264,12 +1264,60 @@ PAGES.reglages = async () => {
         h("dt", { text: "Compte" }), h("dd", { text: me.token ? "Jeton d'administration" : me.name }),
         !me.token && [h("dt", { text: "E-mail" }), h("dd", { text: me.email || "—" })],
         h("dt", { text: "Sur cet appareil" }), h("dd", {}, h("button", { class: "link-btn", onclick: () => signOut(), text: "Se déconnecter" })))),
+      installCard(),
       card("Accès", h("div", { class: "muted" },
         h("p", { text: "On entre ici avec un compte Epicube administrateur, ou avec le jeton d'administration (celui de l'outil de publication)." }),
         h("p", { class: "section", text: "Les adresses de la variable ADMIN_EMAILS sont toujours administratrices : c'est le recours si plus personne n'a accès." }),
         a.emails.length > 0 && h("p", { class: "section" }, "ADMIN_EMAILS : ", h("span", { class: "mono", text: a.emails.join(", ") })))),
       card("Services surveillés", servicesList(o.services), { flush: true, sub: "réglables par MONITOR_URLS" })));
 };
+
+// ====================================================================================
+// Application installable (PWA)
+// ====================================================================================
+
+const pwa = { prompt: null };
+const standalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const isIOS = () => !/Android/.test(navigator.userAgent) && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
+
+function setupPwa() {
+  // Seulement sur admin.epicube.ch (ou admin.localhost en essai) : ailleurs, le service worker
+  // piloterait le site public.
+  if ("serviceWorker" in navigator && location.hostname.startsWith("admin.")) {
+    navigator.serviceWorker.register("/admin/sw.js", { scope: "/" }).catch(() => {});
+  }
+  window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); pwa.prompt = e; });
+  window.addEventListener("appinstalled", () => { pwa.prompt = null; toast("Application installée."); });
+}
+
+function installCard() {
+  let body;
+  if (standalone()) {
+    body = h("p", { class: "muted", text: "Vous utilisez l'application installée." });
+  } else if (pwa.prompt) {
+    body = h("div", {},
+      h("p", { class: "muted", text: "Installez le panneau comme une application : une icône sur l'écran d'accueil, en plein écran, sans barre du navigateur." }),
+      h("button", { class: "btn primary section", type: "button", onclick: async () => {
+        const p = pwa.prompt; pwa.prompt = null;
+        await p.prompt();
+        const r = await p.userChoice.catch(() => null);
+        if (r && r.outcome !== "accepted") pwa.prompt = p;
+      } }, "Installer l'application"));
+  } else if (isIOS()) {
+    body = h("div", { class: "muted" },
+      h("p", { text: "Sur iPhone ou iPad, dans Safari :" }),
+      h("ol", { class: "steps" },
+        h("li", { text: "touchez le bouton Partager (le carré avec une flèche) ;" }),
+        h("li", { text: "choisissez « Sur l'écran d'accueil » ;" }),
+        h("li", { text: "touchez « Ajouter »." })),
+      h("p", { class: "section", text: "L'icône Epicube Admin apparaît sur l'écran d'accueil et s'ouvre en plein écran." }));
+  } else {
+    body = h("div", { class: "muted" },
+      h("p", { text: "Sur Android, dans Chrome : menu ⋮ puis « Installer l'application » (ou « Ajouter à l'écran d'accueil »)." }),
+      h("p", { class: "section", text: "Sur ordinateur, dans Chrome ou Edge : l'icône d'installation au bout de la barre d'adresse." }));
+  }
+  return card("Application", body, { sub: standalone() ? "installée" : "iPhone, Android, ordinateur" });
+}
 
 // ====================================================================================
 // Recherche rapide (⌘K)
@@ -1398,6 +1446,7 @@ function setupLogin() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+  setupPwa();
   setupLogin();
   window.addEventListener("hashchange", () => { if (me) { drawer.close(); navigate(); } });
   $("drawer-backdrop").addEventListener("click", () => drawer.close());

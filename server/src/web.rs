@@ -4,7 +4,7 @@
 use axum::{
     http::{
         header::{CACHE_CONTROL, CONTENT_TYPE, HOST},
-        HeaderMap,
+        HeaderMap, HeaderValue,
     },
     response::{IntoResponse, Response},
     routing::get,
@@ -32,6 +32,11 @@ fn admin_file(content_type: &'static str, name: &str, embedded: &'static str) ->
         }
     }
     page(content_type, embedded).into_response()
+}
+
+/// Une icône de l'application installable : elle change rarement, le navigateur la garde un jour.
+fn icon(bytes: &'static [u8]) -> Response {
+    ([(CONTENT_TYPE, "image/png"), (CACHE_CONTROL, "public, max-age=86400")], bytes).into_response()
 }
 
 /// Le panneau d'administration : servi à la racine d'admin.epicube.ch, et sous /admin ailleurs.
@@ -67,6 +72,29 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/admin/assets/admin.js",
             get(|| async { admin_file("text/javascript; charset=utf-8", "admin.js", include_str!("../../web/admin/admin.js")) }),
+        )
+        // Application installable (PWA) : manifeste, service worker et icônes.
+        .route(
+            "/admin/manifest.webmanifest",
+            get(|| async {
+                admin_file("application/manifest+json", "manifest.webmanifest", include_str!("../../web/admin/manifest.webmanifest"))
+            }),
+        )
+        .route(
+            "/admin/sw.js",
+            get(|| async {
+                let mut res = admin_file("text/javascript; charset=utf-8", "sw.js", include_str!("../../web/admin/sw.js"));
+                // Le script vit sous /admin/ mais pilote toute l'application, servie à la racine.
+                res.headers_mut().insert("service-worker-allowed", HeaderValue::from_static("/"));
+                res
+            }),
+        )
+        .route("/admin/icons/icon-192.png", get(|| async { icon(include_bytes!("../../web/admin/icons/icon-192.png")) }))
+        .route("/admin/icons/icon-512.png", get(|| async { icon(include_bytes!("../../web/admin/icons/icon-512.png")) }))
+        .route("/admin/icons/maskable-512.png", get(|| async { icon(include_bytes!("../../web/admin/icons/maskable-512.png")) }))
+        .route(
+            "/admin/icons/apple-touch-icon.png",
+            get(|| async { icon(include_bytes!("../../web/admin/icons/apple-touch-icon.png")) }),
         )
         .route(
             "/connexion",

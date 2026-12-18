@@ -46,6 +46,22 @@ Un compte suspendu ne peut plus se connecter : ni à l'application, ni au site, 
   relais des parties, epicube.ch et craft.epicube.ch. Les adresses se règlent avec
   `MONITOR_URLS` (« Nom=https://…, Autre=https://… »).
 
+## Application sur téléphone (PWA)
+
+Le panneau s'installe comme une application, depuis admin.epicube.ch :
+
+- **iPhone / iPad** (Safari) : bouton Partager, puis « Sur l'écran d'accueil » ;
+- **Android** (Chrome) : menu ⋮, puis « Installer l'application » ;
+- **ordinateur** (Chrome, Edge) : l'icône d'installation au bout de la barre d'adresse.
+
+Elle s'ouvre en plein écran, avec l'icône Epicube. La page Réglages rappelle la marche à suivre selon
+l'appareil (et propose un bouton d'installation quand le navigateur le permet).
+
+Fichiers : `web/admin/manifest.webmanifest`, `web/admin/sw.js` et `web/admin/icons/` (tirées de
+`packaging/icon/icon.png` sur fond noir). Le service worker garde seulement l'interface en cache, pour
+qu'elle s'ouvre même sans réseau ; les données (`/api/…`) viennent toujours du serveur. Servi sous
+`/admin/sw.js` avec l'en-tête `Service-Worker-Allowed: /`, il n'est enregistré que sur un nom `admin.*`.
+
 ## Mise en ligne sur admin.epicube.ch
 
 En ligne depuis le 18 décembre 2026 (Hub `20261218-admin`). Le serveur reconnaît le nom `admin.*` et y

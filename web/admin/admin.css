@@ -414,3 +414,37 @@ dialog::backdrop { background: rgba(0, 0, 0, .6); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ---------- Application installée (PWA) et téléphones ----------
+   Zones sûres de l'iPhone (encoche, barre d'accueil) : nulles ailleurs. */
+:root {
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+}
+html { -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%; }
+.login { padding: calc(24px + var(--sat)) calc(24px + var(--sar)) calc(24px + var(--sab)) calc(24px + var(--sal)); }
+.sidebar { height: 100dvh; padding-top: calc(18px + var(--sat)); padding-bottom: calc(12px + var(--sab)); padding-left: calc(12px + var(--sal)); }
+.topbar { height: calc(60px + var(--sat)); padding-top: var(--sat); padding-right: calc(32px + var(--sar)); }
+.page { padding-bottom: calc(64px + var(--sab)); padding-right: calc(32px + var(--sar)); }
+.drawer { padding-bottom: var(--sab); padding-right: var(--sar); }
+.drawer-head { padding-top: calc(22px + var(--sat)); }
+.toasts { bottom: calc(20px + var(--sab)); right: calc(20px + var(--sar)); }
+.steps { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 4px; }
+@media (max-width: 860px) {
+  .topbar { padding: var(--sat) calc(16px + var(--sar)) 0 calc(16px + var(--sal)); }
+  .page { padding: 20px calc(16px + var(--sar)) calc(48px + var(--sab)) calc(16px + var(--sal)); }
+  .toasts { left: calc(16px + var(--sal)); right: calc(16px + var(--sar)); }
+  .toast { min-width: 0; max-width: none; }
+  /* Pas de zoom automatique de Safari quand on touche un champ. */
+  input, select, textarea { font-size: 16px; }
+}
+/* Écrans tactiles : pas de raccourci clavier affiché. */
+@media (hover: none) {
+  .search-trigger kbd { display: none; }
+}
+/* Application installée : on ne fait pas rebondir toute la page. */
+@media (display-mode: standalone) {
+  html, body { overscroll-behavior-y: none; }
+}
