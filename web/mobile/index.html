@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Hub mobile · Epicube</title>
+  <meta name="description" content="La boutique des applications Epicube : les jeux à installer depuis le navigateur sur iPhone, Android et PC, sans App Store ni Play Store.">
+  <link rel="icon" href="/favicon.png" type="image/png">
+  <!-- Application installable (iPhone, Android, ordinateur) -->
+  <link rel="manifest" href="/mobile/manifest.webmanifest">
+  <meta name="theme-color" content="#0a0a0a">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Epicube">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="apple-touch-icon" href="/mobile/icons/apple-touch-icon.png">
+  <meta property="og:title" content="Epicube Hub mobile">
+  <meta property="og:description" content="Les jeux Epicube sur iPhone, Android et PC, sans store.">
+  <meta property="og:image" content="https://mobile.epicube.ch/mobile/icons/icon-512.png">
+  <link rel="stylesheet" href="/mobile/assets/store.css">
+  <script src="/mobile/assets/store.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="#/" aria-label="Epicube Hub mobile, accueil">
+      <img src="/favicon.png" alt="" width="30" height="30"><span>Epicube</span><em>Hub mobile</em>
+    </a>
+    <nav class="tabs" id="tabs" aria-label="Sections">
+      <a href="#/" data-tab="store">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>
+        <span>Store</span>
+      </a>
+      <a href="#/recherche" data-tab="search">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>
+        <span>Rechercher</span>
+      </a>
+      <a href="#/installer" data-tab="install">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>
+        <span>Installer</span>
+      </a>
+      <a href="#/plus" data-tab="more">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
+        <span>Plus</span>
+      </a>
+    </nav>
+    <button class="btn primary small" id="install-top" type="button" hidden>Installer l'app</button>
+  </header>
+
+  <main id="view" tabindex="-1">
+    <noscript><p class="empty">Le Hub mobile a besoin de JavaScript pour afficher les applications.</p></noscript>
+  </main>
+
+  <div class="sheet-backdrop" id="sheet-backdrop" hidden></div>
+  <section class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" tabindex="-1" hidden></section>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

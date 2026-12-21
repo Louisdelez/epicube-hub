@@ -16,6 +16,7 @@ mod telemetry;
 mod skins;
 mod reports;
 mod servers;
+mod store;
 mod web;
 
 use std::{path::PathBuf, sync::Arc};
@@ -211,6 +212,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/auth/game-token", post(game_tokens::game_token))
         .route("/api/auth/service-key", get(game_tokens::service_key))
         .route("/api/games", get(games::list_games))
+        // Hub mobile (mobile.epicube.ch) : catalogue public, sans compte.
+        .route("/api/store", get(store::catalog))
         .route(
             "/api/library/{slug}",
             post(games::add_to_library).delete(games::remove_from_library),

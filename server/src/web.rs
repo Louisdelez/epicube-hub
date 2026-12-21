@@ -22,16 +22,31 @@ fn page(content_type: &'static str, body: &'static str) -> impl IntoResponse {
 
 const HTML: &str = "text/html; charset=utf-8";
 
-/// Un fichier du panneau d'administration. En développement (compilation de mise au point), il est
-/// relu sur le disque à chaque demande : une retouche de l'interface se voit sans recompiler.
-fn admin_file(content_type: &'static str, name: &str, embedded: &'static str) -> Response {
+/// Un fichier d'une application web du serveur (`web/admin`, `web/mobile`). En développement
+/// (compilation de mise au point), il est relu sur le disque à chaque demande : une retouche de
+/// l'interface se voit sans recompiler.
+fn ui_file(dir: &str, content_type: &'static str, name: &str, embedded: &'static str) -> Response {
     if cfg!(debug_assertions) {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../web/admin").join(name);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../web").join(dir).join(name);
         if let Ok(text) = std::fs::read_to_string(path) {
             return ([(CONTENT_TYPE, content_type), (CACHE_CONTROL, "no-cache")], text).into_response();
         }
     }
     page(content_type, embedded).into_response()
+}
+
+fn admin_file(content_type: &'static str, name: &str, embedded: &'static str) -> Response {
+    ui_file("admin", content_type, name, embedded)
+}
+
+fn mobile_file(content_type: &'static str, name: &str, embedded: &'static str) -> Response {
+    ui_file("mobile", content_type, name, embedded)
+}
+
+/// Un service worker servi sous /admin/ ou /mobile/ mais qui pilote toute l'application, à la racine.
+fn service_worker(mut res: Response) -> Response {
+    res.headers_mut().insert("service-worker-allowed", HeaderValue::from_static("/"));
+    res
 }
 
 /// Une icône de l'application installable : elle change rarement, le navigateur la garde un jour.
@@ -44,11 +59,17 @@ fn admin_page() -> Response {
     admin_file(HTML, "index.html", include_str!("../../web/admin/index.html"))
 }
 
-fn is_admin_host(headers: &HeaderMap) -> bool {
+/// Le Hub mobile, la boutique d'applications : servi à la racine de mobile.epicube.ch, et sous
+/// /mobile ailleurs (en développement : http://127.0.0.1:8080/mobile/).
+fn mobile_page() -> Response {
+    mobile_file(HTML, "index.html", include_str!("../../web/mobile/index.html"))
+}
+
+fn host_starts_with(headers: &HeaderMap, prefix: &str) -> bool {
     headers
         .get(HOST)
         .and_then(|h| h.to_str().ok())
-        .is_some_and(|h| h.starts_with("admin."))
+        .is_some_and(|h| h.starts_with(prefix))
 }
 
 pub fn routes() -> Router<AppState> {
@@ -56,8 +77,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/",
             get(|headers: HeaderMap| async move {
-                if is_admin_host(&headers) {
+                if host_starts_with(&headers, "admin.") {
                     admin_page()
+                } else if host_starts_with(&headers, "mobile.") {
+                    mobile_page()
                 } else {
                     page(HTML, include_str!("../../web/index.html")).into_response()
                 }
@@ -82,18 +105,41 @@ pub fn routes() -> Router<AppState> {
         )
         .route(
             "/admin/sw.js",
-            get(|| async {
-                let mut res = admin_file("text/javascript; charset=utf-8", "sw.js", include_str!("../../web/admin/sw.js"));
-                // Le script vit sous /admin/ mais pilote toute l'application, servie à la racine.
-                res.headers_mut().insert("service-worker-allowed", HeaderValue::from_static("/"));
-                res
-            }),
+            get(|| async { service_worker(admin_file("text/javascript; charset=utf-8", "sw.js", include_str!("../../web/admin/sw.js"))) }),
         )
         .route("/admin/icons/icon-192.png", get(|| async { icon(include_bytes!("../../web/admin/icons/icon-192.png")) }))
         .route("/admin/icons/icon-512.png", get(|| async { icon(include_bytes!("../../web/admin/icons/icon-512.png")) }))
         .route("/admin/icons/maskable-512.png", get(|| async { icon(include_bytes!("../../web/admin/icons/maskable-512.png")) }))
         .route(
             "/admin/icons/apple-touch-icon.png",
+            get(|| async { icon(include_bytes!("../../web/admin/icons/apple-touch-icon.png")) }),
+        )
+        // Hub mobile : boutique des applications Epicube (PWA). Mêmes icônes que le panneau.
+        .route("/mobile", get(|| async { mobile_page() }))
+        .route("/mobile/", get(|| async { mobile_page() }))
+        .route(
+            "/mobile/assets/store.css",
+            get(|| async { mobile_file("text/css; charset=utf-8", "store.css", include_str!("../../web/mobile/store.css")) }),
+        )
+        .route(
+            "/mobile/assets/store.js",
+            get(|| async { mobile_file("text/javascript; charset=utf-8", "store.js", include_str!("../../web/mobile/store.js")) }),
+        )
+        .route(
+            "/mobile/manifest.webmanifest",
+            get(|| async {
+                mobile_file("application/manifest+json", "manifest.webmanifest", include_str!("../../web/mobile/manifest.webmanifest"))
+            }),
+        )
+        .route(
+            "/mobile/sw.js",
+            get(|| async { service_worker(mobile_file("text/javascript; charset=utf-8", "sw.js", include_str!("../../web/mobile/sw.js"))) }),
+        )
+        .route("/mobile/icons/icon-192.png", get(|| async { icon(include_bytes!("../../web/admin/icons/icon-192.png")) }))
+        .route("/mobile/icons/icon-512.png", get(|| async { icon(include_bytes!("../../web/admin/icons/icon-512.png")) }))
+        .route("/mobile/icons/maskable-512.png", get(|| async { icon(include_bytes!("../../web/admin/icons/maskable-512.png")) }))
+        .route(
+            "/mobile/icons/apple-touch-icon.png",
             get(|| async { icon(include_bytes!("../../web/admin/icons/apple-touch-icon.png")) }),
         )
         .route(

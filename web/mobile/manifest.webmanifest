@@ -1,0 +1,25 @@
+{
+  "id": "/",
+  "name": "Epicube Hub mobile",
+  "short_name": "Epicube",
+  "description": "La boutique des applications Epicube : les jeux à installer depuis le navigateur sur iPhone, Android et PC.",
+  "lang": "fr",
+  "dir": "ltr",
+  "start_url": "/?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
+  "orientation": "any",
+  "background_color": "#0a0a0a",
+  "theme_color": "#0a0a0a",
+  "categories": ["games", "entertainment"],
+  "icons": [
+    { "src": "/mobile/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/mobile/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/mobile/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Rechercher", "url": "/#/recherche", "icons": [{ "src": "/mobile/icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Installer sur un autre appareil", "short_name": "Installer", "url": "/#/installer", "icons": [{ "src": "/mobile/icons/icon-192.png", "sizes": "192x192" }] }
+  ]
+}

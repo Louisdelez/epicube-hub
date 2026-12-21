@@ -136,6 +136,15 @@ pub struct UpsertGameRequest {
     pub slug: String,
     pub name: String,
     pub description: String,
+    /// Hub mobile : adresse de la version web installable (PWA). Absente : inchangée ; vide : retirée.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_url: Option<String>,
+    /// Hub mobile : icône du jeu (https://…). Absente : inchangée ; vide : retirée.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_url: Option<String>,
+    /// Hub mobile : « aucune », « bientot » ou « disponible ». Absent : inchangé.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mobile: Option<String>,
 }
 
 // ---------- Hub ----------

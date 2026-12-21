@@ -948,15 +948,23 @@ function publishTab(g) {
   h("div", { class: "row section" }, h("button", { class: "btn primary", type: "submit" }, icon("upload"), "Publier")));
 }
 
+const MOBILE_STATES = [["aucune", "Pas de version mobile (ordinateur seulement)"], ["bientot", "Bientôt sur mobile"], ["disponible", "Disponible sur mobile"]];
+
 function editGame(g) {
   formModal({
     title: "Modifier le jeu",
     fields: [
       { name: "name", label: "Nom", value: g.name, required: true },
       { name: "description", label: "Description", type: "textarea", value: g.description },
+      { name: "mobile", label: "Hub mobile (mobile.epicube.ch)", options: MOBILE_STATES, value: g.mobile || "aucune" },
+      { name: "web_url", label: "Version web installable", value: g.web_url || "", placeholder: "https://craft.epicube.ch/", hint: "Adresse de la PWA du jeu, ouverte depuis le Hub mobile. Vide : aucune." },
+      { name: "icon_url", label: "Icône", value: g.icon_url || "", placeholder: "https://craft.epicube.ch/icone.png", hint: "Image carrée en https://. Vide : les initiales du jeu." },
     ],
     submit: async (v) => {
-      await api("games", { method: "POST", body: { slug: g.slug, name: v.name.trim(), description: v.description.trim() } });
+      await api("games", { method: "POST", body: {
+        slug: g.slug, name: v.name.trim(), description: v.description.trim(),
+        mobile: v.mobile, web_url: v.web_url.trim(), icon_url: v.icon_url.trim(),
+      } });
       toast("Jeu enregistré."); reload();
     },
   });

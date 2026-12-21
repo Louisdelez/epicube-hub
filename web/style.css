@@ -229,6 +229,49 @@ input:focus { outline: none; border-color: var(--text); }
   font-size: 13px;
 }
 
+/* ---------- Rubrique Hub mobile (accueil) ---------- */
+.home-more { color: var(--muted); font-size: 15px; text-decoration: none; margin-top: -14px; }
+.home-more:hover { color: var(--text); }
+.hub-mobile {
+  width: 100%;
+  max-width: var(--width);
+  margin: 0 auto;
+  flex: none;
+  padding: 72px 28px 96px;
+  border-top: 1px solid var(--border);
+  display: grid;
+  grid-template-columns: 1.5fr 1fr;
+  gap: 56px;
+  align-items: center;
+}
+.hub-mobile-text { display: flex; flex-direction: column; gap: 18px; align-items: flex-start; }
+.hub-mobile .eyebrow { color: var(--muted); font-size: 13px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; }
+.hub-mobile h2 { font-size: clamp(32px, 5vw, 48px); line-height: 1.05; letter-spacing: -0.03em; font-weight: 650; }
+.hub-mobile-devices { list-style: none; margin: 4px 0 8px; padding: 0; display: flex; flex-direction: column; gap: 2px; width: 100%; }
+.hub-mobile-devices li { display: flex; flex-direction: column; gap: 2px; padding: 14px 18px; background: var(--surface); }
+.hub-mobile-devices span { color: var(--muted); font-size: 14px; }
+.hub-mobile-card {
+  justify-self: center;
+  width: 220px;
+  aspect-ratio: 9 / 16;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border: 1px solid var(--border);
+  background: radial-gradient(120% 80% at 50% 0%, #222 0%, var(--surface) 70%);
+  text-decoration: none;
+}
+.hub-mobile-card img { width: 72px; height: 72px; display: block; }
+.hub-mobile-card strong { font-size: 20px; }
+.hub-mobile-card span { color: var(--muted); font-size: 13px; }
+.footer-platforms a { text-decoration: underline; text-underline-offset: 3px; }
+@media (max-width: 720px) {
+  .hub-mobile { grid-template-columns: 1fr; padding: 56px 28px 72px; gap: 36px; }
+  .hub-mobile-card { display: none; }
+}
+
 @media (max-width: 860px) {
   .footer-inner { grid-template-columns: 1fr 1fr; }
   .footer-brand { grid-column: 1 / -1; max-width: none; }

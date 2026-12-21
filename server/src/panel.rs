@@ -634,6 +634,9 @@ struct GameRow {
     github_synced_at: Option<DateTime<Utc>>,
     github_error: Option<String>,
     preserve_paths: Vec<String>,
+    web_url: Option<String>,
+    icon_url: Option<String>,
+    mobile: String,
     owners: i64,
     installs: i64,
     uninstalls: i64,
@@ -649,7 +652,7 @@ struct GameRow {
 }
 
 const GAME_SELECT: &str = "SELECT g.slug, g.name, g.description, g.created_at, g.github_repo, g.github_executable, \
-        g.github_synced_at, g.github_error, g.preserve_paths, \
+        g.github_synced_at, g.github_error, g.preserve_paths, g.web_url, g.icon_url, g.mobile, \
         (SELECT count(*) FROM library_entries l WHERE l.game_id = g.id) AS owners, \
         (SELECT count(*) FROM game_events e WHERE e.game = g.slug AND e.event = 'install') AS installs, \
         (SELECT count(*) FROM game_events e WHERE e.game = g.slug AND e.event = 'uninstall') AS uninstalls, \

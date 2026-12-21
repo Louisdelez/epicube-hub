@@ -143,6 +143,24 @@ fn conflict_or_internal(e: sqlx::Error, msg: &str) -> AppError {
     }
 }
 
+/// États d'un jeu sur le Hub mobile (mobile.epicube.ch).
+pub const MOBILE_STATES: [&str; 3] = ["aucune", "bientot", "disponible"];
+
+/// Une adresse https:// facultative : vide = retirée (`None`).
+fn check_url(label: &str, url: &str) -> AppResult<Option<String>> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Ok(None);
+    }
+    let ok = url.len() <= 300
+        && url.strip_prefix("https://").is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '\\'));
+    if !ok {
+        return Err(AppError::bad(format!("{label} : une adresse https:// est attendue.")));
+    }
+    Ok(Some(url.to_string()))
+}
+
 pub async fn upsert_game(
     State(state): State<AppState>,
     admin: Admin,
@@ -152,14 +170,33 @@ pub async fn upsert_game(
     if req.name.trim().is_empty() {
         return Err(AppError::bad("Le nom du jeu est requis."));
     }
+    let web_url = req.web_url.as_deref().map(|u| check_url("Adresse de la version web", u)).transpose()?;
+    let icon_url = req.icon_url.as_deref().map(|u| check_url("Adresse de l'icône", u)).transpose()?;
+    if let Some(m) = &req.mobile {
+        if !MOBILE_STATES.contains(&m.as_str()) {
+            return Err(AppError::bad("Hub mobile : « aucune », « bientot » ou « disponible »."));
+        }
+        if m == "disponible" && matches!(web_url, Some(None)) {
+            return Err(AppError::bad("Une version mobile disponible a besoin de son adresse web."));
+        }
+    }
     sqlx::query(
-        "INSERT INTO games (id, slug, name, description) VALUES ($1, $2, $3, $4) \
-         ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description",
+        "INSERT INTO games (id, slug, name, description, web_url, icon_url, mobile) \
+         VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, 'aucune')) \
+         ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description, \
+             web_url = CASE WHEN $8 THEN EXCLUDED.web_url ELSE games.web_url END, \
+             icon_url = CASE WHEN $9 THEN EXCLUDED.icon_url ELSE games.icon_url END, \
+             mobile = COALESCE($7, games.mobile)",
     )
     .bind(Uuid::new_v4())
     .bind(&req.slug)
     .bind(req.name.trim())
     .bind(&req.description)
+    .bind(web_url.clone().flatten())
+    .bind(icon_url.clone().flatten())
+    .bind(&req.mobile)
+    .bind(web_url.is_some())
+    .bind(icon_url.is_some())
     .execute(&state.db)
     .await?;
     log(&state, &admin, "jeu enregistré", &req.slug, req.name.trim()).await;

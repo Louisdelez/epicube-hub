@@ -158,6 +158,9 @@ fn main() -> Result<()> {
                     slug: slug.clone(),
                     name,
                     description,
+                    web_url: None,
+                    icon_url: None,
+                    mobile: None,
                 })
                 .send()?;
             check(res)?;
