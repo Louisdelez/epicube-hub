@@ -60,6 +60,7 @@ pub async fn list_games(
     Query(q): Query<PlatformQuery>,
 ) -> AppResult<Json<Vec<GameInfo>>> {
     check_platform(&q.platform)?;
+    // Un jeu seulement web (Hub mobile, sans aucune version à installer) n'est pas dans l'application.
     let rows: Vec<GameRow> = sqlx::query_as(
         "SELECT g.slug, g.name, g.description, g.preserve_paths, \
                 EXISTS (SELECT 1 FROM library_entries le \
@@ -73,6 +74,7 @@ pub async fn list_games(
                AND (gv.arch IS NULL OR gv.arch = $3) \
              ORDER BY gv.created_at DESC LIMIT 1 \
          ) v ON true \
+         WHERE g.web_url IS NULL OR EXISTS (SELECT 1 FROM game_versions x WHERE x.game_id = g.id) \
          ORDER BY lower(g.name)",
     )
     .bind(&q.platform)

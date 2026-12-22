@@ -32,6 +32,25 @@ du jeu, pas ici : le Hub mobile n'en est que la vitrine.
 Au départ (migration `0013_hub_mobile.sql`), Epicube Craft est « bientôt sur mobile », avec
 craft.epicube.ch et son icône.
 
+## Jeux hébergés par la boutique
+
+Les mini-jeux web (dépôt [mini-jeux-mobile](https://github.com/Louisdelez/mini-jeux-mobile)) sont servis
+par le frontal sous **mobile.epicube.ch/jeux/<nom>/** (fichiers statiques dans
+`/var/www/epicube-jeux/<nom>/` sur edge-01) : pas de nom ni de certificat à créer pour un nouveau jeu.
+
+| Jeu | Adresse |
+|---|---|
+| Tri de Potions | https://mobile.epicube.ch/jeux/tri-potions/ |
+| Fourmis Gourmandes | https://mobile.epicube.ch/jeux/fourmis-gourmandes/ |
+
+Chaque jeu est une application installable à part (son manifeste et son service worker ont pour portée
+`/jeux/<nom>/`). Comme ils partagent l'adresse de la boutique : le service worker de la boutique ignore
+tout ce qui n'est pas à elle, chaque jeu n'efface que ses propres caches, et les sauvegardes ont des clés
+au nom du jeu. Les pages des jeux n'ont aucun script en ligne (`script-src 'self' 'wasm-unsafe-eval'`).
+
+Un jeu seulement web (sans version à installer) n'apparaît pas dans l'application Epicube Hub pour
+ordinateur.
+
 ## Catalogue
 
 `GET /api/store` : public, sans compte, gardé une minute en cache. Pour chaque jeu : identifiant, nom,

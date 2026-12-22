@@ -4,8 +4,9 @@
 // boutique s'ouvre tout de suite, même sans réseau. Réseau d'abord : une nouvelle version de
 // l'interface ou du catalogue est prise dès qu'elle est en ligne. Le catalogue (/api/store) est
 // public ; aucune autre réponse de l'API n'est jamais gardée.
+// Les jeux hébergés sous /jeux/<nom>/ ont leur propre service worker : celui-ci n'y touche pas.
 
-const CACHE = "epicube-mobile-v1";
+const CACHE = "epicube-mobile-v2";
 const SHELL = [
   "/",
   "/mobile/assets/store.css",
@@ -34,7 +35,8 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (req.method !== "GET" || url.origin !== self.location.origin) return;
   const isCatalog = url.pathname === CATALOG;
-  if (url.pathname.startsWith("/api/") && !isCatalog) return;
+  const ours = url.pathname === "/" || url.pathname.startsWith("/mobile/") || url.pathname === "/favicon.png" || isCatalog;
+  if (!ours) return;
   const key = req.mode === "navigate" ? "/" : url.pathname;
   const keep = req.mode === "navigate" || isCatalog || SHELL.includes(url.pathname);
   event.respondWith(
