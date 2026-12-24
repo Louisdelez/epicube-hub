@@ -782,6 +782,10 @@ async fn vrai_jeu_publie() {
     let archive = std::env::var("ESSAI_ZIP").expect("ESSAI_ZIP");
     let dir = PathBuf::from(std::env::var("ESSAI_DOSSIER").expect("ESSAI_DOSSIER"));
     let raw = read_list(Path::new(&archive)).unwrap().expect("archive sans liste");
+    // ESSAI_ORIGINE : un serveur local à la place de GitHub, pour essayer avant de publier.
+    let origin = std::env::var("ESSAI_ORIGINE").unwrap_or(Options::default().origin);
+    let raw = String::from_utf8(raw).unwrap().replace(&Options::default().origin, &origin).into_bytes();
+    let options = Options { origin, ..Options::default() };
     let start = std::time::Instant::now();
     let last = Mutex::new(std::time::Instant::now());
     let report: Report = Arc::new(move |step| {
@@ -797,7 +801,7 @@ async fn vrai_jeu_publie() {
         }
     });
     for what in ["installation", "réparation"] {
-        let done = install(dir.clone(), raw.clone(), None, &["Mods".into()], Arc::new(Control::new()), report.clone(), Options::default()).await.unwrap();
+        let done = install(dir.clone(), raw.clone(), None, &["Mods".into()], Arc::new(Control::new()), report.clone(), options.clone()).await.unwrap();
         println!("{:.0?} {what} : {} fichiers posés, {}", start.elapsed(), done.rebuilt, done.executable);
     }
     assert_eq!(local(&dir), Local { chunked: true, unfinished: false, broken: false });
