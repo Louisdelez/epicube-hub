@@ -32,6 +32,8 @@ l'écran de connexion (« Réglages du serveur »).
   automatiquement si le joueur le souhaite. Les sauvegardes et réglages sont conservés.
 - **Synchronisation avec GitHub** : un jeu lié à un dépôt GitHub suit ses releases tout seul.
 - **Téléchargements vérifiés** : taille et empreinte SHA-256 contrôlées avant toute installation.
+- **Gros jeux par morceaux** : pause, reprise après une coupure, mises à jour limitées à ce qui a
+  changé, réparation des fichiers abîmés.
 - **Un seul compte partout** : le même compte dans l'application, sur le site et dans les jeux,
   qui sont connectés automatiquement au lancement. Identités, mots de passe, confirmations et sessions gérés par Supabase Auth.
 - **Bibliothèque de mods** : les mods publiés pour un jeu s'installent depuis le jeu lui-même.

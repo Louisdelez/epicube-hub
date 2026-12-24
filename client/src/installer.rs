@@ -1,9 +1,10 @@
 //! Téléchargement vérifié, installation des jeux, lancement et mise à jour d'Epicube Hub.
 
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     process::{Child, Command},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -15,6 +16,7 @@ use tokio::io::AsyncWriteExt;
 
 use crate::{
     api::Api,
+    chunks::{self, Control},
     config::{InstalledGame, Paths},
 };
 
@@ -56,21 +58,73 @@ async fn download_verified(
     Ok(())
 }
 
-/// Installe ou met à jour un jeu. `progress(reçu, total)` suit le téléchargement,
+/// Où en est une installation, pour l'écran. Les nombres sont des octets.
+pub enum Step {
+    /// Téléchargement de l'archive du jeu.
+    Downloading { done: u64, total: u64 },
+    Extracting,
+    /// Installation par morceaux : relecture de ce qui est déjà sur le disque.
+    Checking { done: u64, total: u64 },
+    /// Installation par morceaux : téléchargement de ce qui manque.
+    Fetching { done: u64, total: u64 },
+    /// Installation par morceaux : mise en place des nouveaux fichiers.
+    Placing,
+}
+
+pub type Report = Arc<dyn Fn(Step) + Send + Sync>;
+
+/// Résultat d'une installation ou d'une réparation.
+pub struct Done {
+    pub game: InstalledGame,
+    /// Fichiers remplacés ou ajoutés (jeux installés par morceaux).
+    pub rebuilt: usize,
+}
+
 /// Dossier des mods d'un jeu, toujours conservé.
 const MODS_DIR: &str = "mods";
 
-/// `extracting()` est appelé quand la décompression commence. Les éléments de `preserve`
+/// Éléments du dossier d'un jeu qui appartiennent au joueur : sauvegardes, réglages, mods. Ce sont
+/// des chemins à n'importe quelle profondeur (« saves », « MonJeu/Saved »), comparés comme le fait
+/// Windows, sans tenir compte des majuscules.
+pub struct Kept(Vec<String>);
+
+impl Kept {
+    pub fn new(preserve: &[String]) -> Self {
+        let usable = |path: &String| !path.split('/').any(|part| matches!(part, "" | "." | ".."));
+        Self(preserve.iter().map(|p| Self::key(p)).filter(usable).collect())
+    }
+
+    fn key(path: &str) -> String {
+        path.replace('\\', "/").trim_start_matches("./").trim_matches('/').to_lowercase()
+    }
+
+    /// Vrai si `path` (relatif au dossier du jeu) est l'un de ces éléments, ou se trouve dedans.
+    pub fn contains(&self, path: &str) -> bool {
+        let path = Self::key(path);
+        self.0.iter().any(|kept| path.strip_prefix(kept.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
+    }
+
+    /// Vrai si l'un de ces éléments se trouve plus bas dans le dossier `dir` (vide : celui du jeu).
+    fn below(&self, dir: &str) -> bool {
+        let dir = Self::key(dir);
+        self.0.iter().any(|kept| dir.is_empty() || kept.strip_prefix(dir.as_str()).is_some_and(|rest| rest.starts_with('/')))
+    }
+}
+
+/// Installe ou met à jour un jeu ; `report` suit l'avancement. Les éléments de `preserve`
 /// (sauvegardes, réglages) présents dans l'ancienne installation sont conservés.
+///
+/// Un gros jeu se publie par morceaux : son archive ne contient qu'une liste, et la suite se passe
+/// dans `chunks`. `control` permet alors de mettre en pause, ou d'arrêter puis de reprendre.
 pub async fn install_game(
     api: &Api,
     paths: &Paths,
     slug: &str,
     version: &GameVersionInfo,
     preserve: &[String],
-    progress: impl FnMut(u64, u64),
-    extracting: impl FnOnce(),
-) -> Result<InstalledGame> {
+    control: Arc<Control>,
+    report: Report,
+) -> Result<Done> {
     // Les mods installés par le joueur survivent aux mises à jour du jeu, comme ses sauvegardes.
     let mut preserve = preserve.to_vec();
     if !preserve.iter().any(|p| p == MODS_DIR) {
@@ -84,10 +138,23 @@ pub async fn install_game(
             None => api.download_game(slug, &version.version).await,
         }
         .map_err(|e| anyhow::anyhow!(e.message))?;
-        download_verified(res, &archive, version.size_bytes, &version.sha256, progress).await?;
+        let r = report.clone();
+        download_verified(res, &archive, version.size_bytes, &version.sha256, move |done, total| {
+            r(Step::Downloading { done, total })
+        })
+        .await?;
 
-        extracting();
         let final_dir = paths.game_dir(slug);
+        if let Some(list) = chunks::read_list(&archive)? {
+            let options = chunks::Options::default();
+            let outcome = chunks::install(final_dir, list, Some(&version.version), &preserve, control, report, options).await?;
+            return Ok(Done {
+                game: InstalledGame { version: version.version.clone(), executable: outcome.executable, preserve },
+                rebuilt: outcome.rebuilt,
+            });
+        }
+
+        report(Step::Extracting);
         let staging = paths.games_dir().join(format!(".{slug}.new"));
         let backup = paths.games_dir().join(format!(".{slug}.old"));
         let (archive, executable) = (archive.clone(), version.executable.clone());
@@ -97,15 +164,26 @@ pub async fn install_game(
         })
         .await??;
 
-        Ok(InstalledGame {
-            version: version.version.clone(),
-            executable: version.executable.clone(),
-            preserve,
+        Ok(Done {
+            game: InstalledGame {
+                version: version.version.clone(),
+                executable: version.executable.clone(),
+                preserve,
+            },
+            rebuilt: 0,
         })
     }
     .await;
     let _ = tokio::fs::remove_file(&archive).await;
     result
+}
+
+/// Relit tous les fichiers d'un jeu installé par morceaux et ne retélécharge que ce qui est abîmé.
+pub async fn repair_game(paths: &Paths, slug: &str, game: &InstalledGame, control: Arc<Control>, report: Report) -> Result<Done> {
+    let dir = paths.game_dir(slug);
+    let list = chunks::installed_list(&dir)?;
+    let outcome = chunks::install(dir, list, None, &game.preserve, control, report, chunks::Options::default()).await?;
+    Ok(Done { game: InstalledGame { executable: outcome.executable, ..game.clone() }, rebuilt: outcome.rebuilt })
 }
 
 /// Décompresse une archive `.zip` ou `.tar.gz` (reconnue à ses premiers octets).
@@ -236,6 +314,8 @@ fn extract_and_swap(
                         fs::remove_dir_all(&new)?;
                     } else if new.exists() {
                         fs::remove_file(&new)?;
+                    } else if let Some(parent) = new.parent() {
+                        fs::create_dir_all(parent)?;
                     }
                     fs::rename(&old, &new)?;
                 }
@@ -276,25 +356,35 @@ pub fn uninstall_game(paths: &Paths, slug: &str, preserve: &[String], wipe: bool
     if !dir.exists() {
         return Ok(());
     }
-    let keeps_something = !wipe && preserve.iter().any(|name| dir.join(name).exists());
-    if !keeps_something {
-        return fs::remove_dir_all(&dir).context("suppression impossible (jeu en cours ?)");
+    let kept = Kept::new(if wipe { &[] } else { preserve });
+    remove_except(&dir, "", &kept).context("suppression impossible (jeu en cours ?)")
+}
+
+/// Efface le dossier `dir` (chemin `rel` dans le jeu), sauf ce qui est à conserver.
+fn remove_except(dir: &Path, rel: &str, kept: &Kept) -> io::Result<()> {
+    if !kept.below(rel) {
+        return fs::remove_dir_all(dir);
     }
-    for entry in fs::read_dir(&dir)? {
-        let path = entry?.path();
-        let kept = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| preserve.iter().any(|p| p == n));
-        if kept {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let (path, kind) = (entry.path(), entry.file_type()?);
+        let name = entry.file_name();
+        let child = if rel.is_empty() { name.to_string_lossy().into_owned() } else { format!("{rel}/{}", name.to_string_lossy()) };
+        if kept.contains(&child) {
             continue;
         }
-        if path.is_dir() && !path.is_symlink() {
-            fs::remove_dir_all(&path)
+        if kind.is_dir() {
+            remove_except(&path, &child, kept)?;
+        } else if kind.is_symlink() {
+            // Windows : un lien vers un dossier s'efface comme un dossier. Sa cible reste intacte.
+            fs::remove_file(&path).or_else(|_| fs::remove_dir(&path))?;
         } else {
-            fs::remove_file(&path)
+            fs::remove_file(&path)?;
         }
-        .context("suppression impossible (jeu en cours ?)")?;
+    }
+    // Il n'y avait finalement rien à conserver ici.
+    if fs::read_dir(dir)?.next().is_none() {
+        fs::remove_dir(dir)?;
     }
     Ok(())
 }
