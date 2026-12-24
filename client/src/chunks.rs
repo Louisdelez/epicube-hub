@@ -977,13 +977,16 @@ fn place(job: &Job, rebuild: &[usize]) -> Result<()> {
     }
     for &i in rebuild {
         let path = list.files[i].on_disk(dir);
+        if job.kept.contains(&list.files[i].path) && path.exists() {
+            continue; // apparu pendant le téléchargement : c'est celui du joueur
+        }
         patient(|| fs::rename(list.files[i].beside(dir, NEW), &path)).with_context(|| format!("remplacement de {} impossible", path.display()))?;
     }
     for path in &gone {
         remove(path).with_context(|| format!("suppression de {} impossible", path.display()))?;
         remove_empty_parents(dir, path);
     }
-    // Restes d'essais précédents : une réparation arrêtée, puis devenue inutile.
+    // Ceux qui n'ont pas servi : fichier du joueur gardé, réparation arrêtée puis devenue inutile.
     for file in &list.files {
         remove(&file.beside(dir, NEW)).context("suppression impossible")?;
     }

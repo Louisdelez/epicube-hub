@@ -305,6 +305,30 @@ async fn a_new_game_is_installed_from_its_chunks() {
     assert!(error(wrong).contains("version 1.0.0"));
 }
 
+/// Un petit jeu découpé par l'outil `decoupe` (dépôt de Moba Arena), archive et paquet tels quels.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_game_made_by_the_real_tool_is_installed() {
+    let bench = Bench::new();
+    let archive = bench.root.join("essai.zip");
+    fs::write(&archive, include_bytes!("decoupe/essai-windows-x86_64.zip")).unwrap();
+    let raw = read_list(&archive).unwrap().unwrap();
+    assert!(List::parse(raw.clone(), &Options::default().origin).is_ok());
+
+    let pack = include_bytes!("decoupe/essai-1.0.0-01.morceaux").to_vec();
+    bench.server.files.lock().unwrap().insert("essai-1.0.0-01.morceaux".into(), pack.clone());
+    let raw = String::from_utf8(raw)
+        .unwrap()
+        .replace("https://github.com/Louisdelez/essai/releases/download/v1.0.0/", &format!("{}public/", bench.server.origin));
+    bench.install(&Published { raw: raw.into_bytes(), ..Published::default() }).await.unwrap();
+    let text = b"bonjour\n".to_vec();
+    bench.assert_installed(&vec![
+        ("Essai.exe", pack[..3000].to_vec()),
+        ("Essai/Contenu/été & hiver.txt", text.clone()),
+        ("Essai/double.txt", text),
+        ("Essai/vide.bin", Vec::new()),
+    ]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_interrupted_download_resumes_where_it_stopped() {
     let bench = Bench::new();
@@ -571,6 +595,24 @@ async fn a_download_can_be_paused_then_stopped() {
     bench.server.slow.store(false, Ordering::Relaxed);
     bench.install(&v1).await.unwrap();
     assert!(bench.served() < total(&files));
+    bench.assert_installed(&files);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_made_during_the_download_is_kept() {
+    let bench = Arc::new(Bench::new());
+    let mut files = game();
+    files.push(("Jeu/Saved/reglages.ini", b"par defaut".to_vec()));
+    let v1 = publish(&bench.server, "1.0.0", &files, &Published::default());
+    bench.server.slow.store(true, Ordering::Relaxed);
+    let b = bench.clone();
+    let running = tokio::spawn(async move { b.install_with(&v1, &["Jeu/Saved"], Arc::new(Control::new()), b.options()).await });
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert!(bench.read("Jeu.exe").is_none(), "le téléchargement devait encore durer");
+    bench.write("Jeu/Saved/reglages.ini", b"ceux du joueur");
+    running.await.unwrap().unwrap();
+    assert_eq!(bench.read("Jeu/Saved/reglages.ini").unwrap(), b"ceux du joueur");
+    files.pop();
     bench.assert_installed(&files);
 }
 
