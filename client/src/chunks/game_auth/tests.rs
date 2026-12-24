@@ -617,17 +617,18 @@ async fn a_save_made_during_the_download_is_kept() {
 }
 
 /// Un vrai programme en cours : le remplacer est refusé tant qu'il tourne.
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_running_game_is_never_replaced() {
+    let (program, wait) = if cfg!(windows) { (r"C:\Windows\System32\cmd.exe", ["/c", "set /p x="]) } else { ("/bin/sh", ["-c", "read ligne"]) };
     let bench = Bench::new();
     let mut files = game();
-    files[0].1 = fs::read("/bin/sh").unwrap();
+    files[0].1 = fs::read(program).unwrap();
     let v1 = publish(&bench.server, "1.0.0", &files, &Published::default());
     bench.install(&v1).await.unwrap();
     let before = files.clone();
     let mut child = std::process::Command::new(bench.dir.join("Jeu.exe"))
-        .args(["-c", "read ligne"])
+        .args(wait)
         .stdin(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -771,4 +772,33 @@ fn only_an_archive_with_a_list_is_treated_as_chunks() {
     assert!(zip(&["Jeu.exe", "Jeu/morceaux.json"]).is_none());
     fs::write(&archive, [0x1f, 0x8b, 0, 0]).unwrap();
     assert!(read_list(&archive).unwrap().is_none());
+}
+
+/// Installe un vrai jeu publié, avec ses vrais téléchargements, puis le répare. À lancer à la main :
+/// `ESSAI_ZIP=<archive de la release> ESSAI_DOSSIER=<dossier> cargo test --release -p epicube-hub vrai_jeu -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "télécharge un jeu entier"]
+async fn vrai_jeu_publie() {
+    let archive = std::env::var("ESSAI_ZIP").expect("ESSAI_ZIP");
+    let dir = PathBuf::from(std::env::var("ESSAI_DOSSIER").expect("ESSAI_DOSSIER"));
+    let raw = read_list(Path::new(&archive)).unwrap().expect("archive sans liste");
+    let start = std::time::Instant::now();
+    let last = Mutex::new(std::time::Instant::now());
+    let report: Report = Arc::new(move |step| {
+        let mut last = last.lock().unwrap();
+        if last.elapsed() < Duration::from_secs(15) {
+            return;
+        }
+        *last = std::time::Instant::now();
+        match step {
+            Step::Checking { done, total } => println!("{:.0?} vérification {} / {}", start.elapsed(), bytes(done), bytes(total)),
+            Step::Fetching { done, total } => println!("{:.0?} téléchargement {} / {}", start.elapsed(), bytes(done), bytes(total)),
+            _ => println!("{:.0?} mise en place", start.elapsed()),
+        }
+    });
+    for what in ["installation", "réparation"] {
+        let done = install(dir.clone(), raw.clone(), None, &["Mods".into()], Arc::new(Control::new()), report.clone(), Options::default()).await.unwrap();
+        println!("{:.0?} {what} : {} fichiers posés, {}", start.elapsed(), done.rebuilt, done.executable);
+    }
+    assert_eq!(local(&dir), Local { chunked: true, unfinished: false, broken: false });
 }
