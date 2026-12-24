@@ -1241,7 +1241,7 @@ checksum = "cfc1cc505827f4c23eedc297975a0fd038268d41293f389dd8ff3b574aefab19"
 
 [[package]]
 name = "epicube-hub"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1254,6 +1254,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "hex",
+ "libc",
  "rand 0.10.4",
  "reqwest",
  "self-replace",
@@ -1264,6 +1265,7 @@ dependencies = [
  "tar",
  "tokio",
  "uuid",
+ "windows-sys 0.61.2",
  "winresource",
  "zip",
 ]

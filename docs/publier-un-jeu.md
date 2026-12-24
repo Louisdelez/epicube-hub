@@ -49,7 +49,50 @@ Fonctionnement :
 
 Publier une nouvelle release sur GitHub suffit donc à proposer la mise à jour aux joueurs.
 
-## 2b. Jeu envoyé au serveur
+## 2b. Gros jeu, publié par morceaux
+
+GitHub refuse les fichiers de 2 Gio et plus, et une archive unique se retélécharge en entier à
+chaque mise à jour. Un gros jeu se publie donc en morceaux d'environ 1 Mio, réunis dans des
+« paquets ». L'application ne télécharge que les morceaux absents du disque, reprend après une
+coupure, et sait réparer un jeu abîmé.
+
+Le jeu se lie au dépôt comme en 2a, et le serveur n'a rien à savoir de plus : la release contient
+une petite archive `mon-jeu-windows-x86_64.zip`, qui ne renferme qu'un fichier `morceaux.json`. Dès
+que l'application trouve ce fichier à la racine de l'archive, elle installe par morceaux.
+
+La release contient donc :
+
+| Fichier | Contenu |
+|---|---|
+| `mon-jeu-windows-x86_64.zip` | `morceaux.json`, la liste de tout le jeu |
+| `mon-jeu-1.2.0-01.morceaux`, `-02`… | Les morceaux nouveaux de cette version |
+
+```json
+{ "format": "epicube-morceaux/1", "version": "1.2.0", "executable": "MonJeu.exe", "taille": 9000000000,
+  "paquets": [ { "url": "https://github.com/MonCompte/mon-jeu/releases/download/v1.2.0/mon-jeu-1.2.0-01.morceaux", "taille": 1900000000 } ],
+  "morceaux": [ ["<sha256>", 0, 0, 1048576] ],
+  "fichiers": [ { "chemin": "MonJeu/Content/x.ucas", "taille": 1048576, "sha256": "<sha256>", "morceaux": [0] } ] }
+```
+
+- Un morceau s'écrit : empreinte, numéro du paquet, position dans le paquet, taille (16 Mio au plus).
+- Un fichier est la suite de ses morceaux, dans l'ordre. Deux fichiers peuvent citer le même morceau.
+- **Ne supprimez jamais une ancienne release** : une version récente cite les paquets des versions
+  d'avant pour tout ce qui n'a pas changé.
+- `version` doit être l'étiquette de la release sans le « v », sinon l'installation est refusée.
+- Toutes les adresses doivent commencer par `https://github.com/`.
+- Joignez les paquets **avant** l'archive, ou publiez la release une fois complète : l'archive est ce
+  que les joueurs voient.
+- L'application doit être en version 0.1.13 ou plus récente.
+
+Ce que fait l'application :
+
+- elle construit la nouvelle version à côté (fichiers `.neuf`) et ne remplace le jeu qu'à la fin ; il
+  faut donc, le temps de la mise à jour, la place des fichiers qui changent ;
+- elle ne touche jamais à un fichier qui n'est dans aucune liste (sauvegardes, mods ajoutés), et ne
+  remplace ni n'efface rien de ce qui est déclaré à conserver ;
+- elle garde son état dans le dossier `.epicube` du jeu.
+
+## 2c. Jeu envoyé au serveur
 
 ```bash
 cargo run -p epicube-hub-publish -- version --slug mon-jeu --version 1.0.0 \
@@ -70,6 +113,10 @@ Une mise à jour remplace tout le dossier du jeu, sauf les éléments déclarés
 Si le jeu enregistre ses sauvegardes dans son propre dossier, déclarez-les ; sinon elles
 seraient effacées à chaque mise à jour. À la désinstallation, ces éléments sont conservés,
 sauf si le joueur demande à tout supprimer.
+
+Pour un jeu publié par morceaux, une mise à jour ne touche de toute façon qu'aux fichiers de sa
+liste : `--preserve` protège alors les fichiers livrés avec le jeu que le joueur modifie, et les
+sauvegardes à la désinstallation.
 
 ## Supprimer un jeu
 

@@ -13,8 +13,8 @@ outil de publication   ──┘            │
   longues (réseau, décompression) tournent dans un runtime tokio et renvoient des événements
   à l'interface.
   - `app.rs` : état et interface ; `api.rs` : client HTTP ; `installer.rs` : téléchargement
-    vérifié, installation, lancement, mise à jour de l'application ; `config.rs` : fichiers
-    locaux.
+    vérifié, installation, lancement, mise à jour de l'application ; `chunks.rs` : installation,
+    mise à jour et réparation des gros jeux par morceaux ; `config.rs` : fichiers locaux.
 - **`server/`** — serveur axum.
   - `auth.rs` : comptes et sessions ; `games.rs` : catalogue, bibliothèques, téléchargements ;
     `admin.rs` : publication ; `github.rs` : synchronisation des releases ; `web.rs` : site.

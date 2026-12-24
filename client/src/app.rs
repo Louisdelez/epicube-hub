@@ -3,7 +3,10 @@
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
-    sync::mpsc::{channel, Receiver, Sender},
+    sync::{
+        mpsc::{channel, Receiver, Sender},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -18,10 +21,11 @@ use epicube_hub_shared::{
 
 use crate::{
     api::{Api, ApiFail, ApiResult, ChatMessage, Friend, FriendList},
+    chunks::{self, Control, Order},
     game_auth::{self, GameSession},
-    config::{Installed, InstalledGame, Paths, Session, Settings},
-    icons::{CLOUD_OFF, DOWNLOAD, LIBRARY, LOG_OUT, PLAY, REFRESH, SEARCH, SETTINGS, STORE, USERS},
-    installer,
+    config::{Installed, Paths, Session, Settings},
+    icons::{CLOUD_OFF, DOWNLOAD, LIBRARY, LOG_OUT, PAUSE, PLAY, REFRESH, SEARCH, SETTINGS, STOP, STORE, USERS},
+    installer::{self, Step},
     offline::SavedAccount,
     report, VERSION,
 };
@@ -57,6 +61,11 @@ const REFRESH_EVERY: Duration = Duration::from_secs(60);
 const HUB_CHECK_EVERY: Duration = Duration::from_secs(30 * 60);
 /// Hors ligne : intervalle entre deux tentatives de reconnexion au serveur.
 const RECONNECT_EVERY: Duration = Duration::from_secs(20);
+/// Gros jeu dont la mise à jour automatique a échoué : attente avant de la reprendre, ce qui
+/// oblige à relire tout ce qui est déjà téléchargé.
+const RESUME_EVERY: Duration = Duration::from_secs(10 * 60);
+/// En dessous, une archive n'est sans doute que la liste d'un jeu publié par morceaux.
+const SMALL_ARCHIVE: i64 = 5_000_000;
 
 // ---------- Messages renvoyés par les tâches de fond ----------
 
@@ -64,10 +73,12 @@ enum Event {
     Session(ApiResult<User>),
     Auth(ApiResult<AuthResponse>),
     Games(ApiResult<Vec<GameInfo>>),
-    Progress { slug: String, done: u64, total: u64 },
-    Extracting { slug: String },
-    Installed { slug: String, result: Result<InstalledGame, String> },
+    /// Avancement d'une installation ou d'une réparation.
+    Step { slug: String, step: Step },
+    Installed { slug: String, repair: bool, result: anyhow::Result<installer::Done> },
     Uninstalled { slug: String, result: Result<(), String> },
+    /// Un téléchargement interrompu a été effacé.
+    Discarded { slug: String, result: Result<(), String> },
     /// La session de jeu est prête (ou indisponible) : on peut lancer le jeu.
     GameReady { slug: String, session: Option<GameSession> },
     GameExited { slug: String, ended: report::Ended },
@@ -178,7 +189,34 @@ struct ReportForm {
 enum Op {
     Downloading { done: u64, total: u64 },
     Extracting,
+    /// Gros jeu : relecture des fichiers déjà là.
+    Checking { done: u64, total: u64 },
+    /// Gros jeu : téléchargement de ce qui manque, que l'on peut mettre en pause.
+    Fetching { done: u64, total: u64, rate: Rate },
     Uninstalling,
+}
+
+/// Vitesse d'un téléchargement, lissée sur quelques secondes.
+struct Rate {
+    at: Instant,
+    done: u64,
+    speed: f64,
+}
+
+impl Rate {
+    fn new(done: u64) -> Self {
+        Self { at: Instant::now(), done, speed: 0.0 }
+    }
+
+    fn update(&mut self, done: u64) {
+        let elapsed = self.at.elapsed().as_secs_f64();
+        if elapsed < 1.0 {
+            return;
+        }
+        let now = done.saturating_sub(self.done) as f64 / elapsed;
+        let speed = if self.speed == 0.0 { now } else { self.speed * 0.7 + now * 0.3 };
+        *self = Self { at: Instant::now(), done, speed };
+    }
 }
 
 enum UpdateState {
@@ -211,6 +249,13 @@ pub struct HubApp {
     search: String,
     installed: Installed,
     ops: HashMap<String, Op>,
+    /// De quoi mettre en pause ou arrêter les installations en cours.
+    controls: HashMap<String, Arc<Control>>,
+    /// Ce que le disque dit de chaque jeu : installé par morceaux, interrompu…
+    locals: HashMap<String, chunks::Local>,
+    /// Mises à jour automatiques suspendues, jusqu'à quand (`None` : jusqu'à la fermeture, le
+    /// joueur les a arrêtées).
+    held: HashMap<String, Option<Instant>>,
     running: HashSet<String>,
     confirm_uninstall: Option<String>,
     /// Case « supprimer aussi mes sauvegardes » de la fenêtre de désinstallation.
@@ -303,6 +348,9 @@ impl HubApp {
             hub_checked: false,
             search: String::new(),
             ops: HashMap::new(),
+            controls: HashMap::new(),
+            locals: HashMap::new(),
+            held: HashMap::new(),
             running: HashSet::new(),
             confirm_uninstall: None,
             uninstall_wipe: false,
@@ -323,6 +371,7 @@ impl HubApp {
             last_chat: Instant::now(),
         };
 
+        app.refresh_locals();
         app.check_hub_update();
         if session.token.is_some() {
             app.screen = Screen::Restoring;
@@ -695,6 +744,7 @@ impl HubApp {
                 });
             }
         }
+        self.refresh_locals();
         self.games_loaded = true;
         self.loading_games = false;
         self.user = Some(user);
@@ -757,8 +807,8 @@ impl HubApp {
             return;
         }
         self.notice = None;
-        self.ops
-            .insert(slug.into(), Op::Downloading { done: 0, total: version.size_bytes as u64 });
+        self.held.remove(slug);
+        let (control, on_step) = self.start_op(slug, Op::Downloading { done: 0, total: version.size_bytes as u64 });
         // Éléments à conserver : ceux annoncés par le serveur, sinon ceux de l'installation actuelle.
         let preserve: Vec<String> = self
             .games
@@ -768,22 +818,64 @@ impl HubApp {
             .or_else(|| self.installed.games.get(slug).map(|i| i.preserve.clone()))
             .unwrap_or_default();
         let (api, paths, slug) = (self.api.clone(), self.paths.clone(), slug.to_string());
-        let emitter = self.backend.emitter.clone();
         self.backend.spawn(async move {
-            let (e1, e2, s1, s2) = (emitter.clone(), emitter, slug.clone(), slug.clone());
-            let result = installer::install_game(
-                &api,
-                &paths,
-                &slug,
-                &version,
-                &preserve,
-                move |done, total| e1.emit(Event::Progress { slug: s1.clone(), done, total }),
-                move || e2.emit(Event::Extracting { slug: s2 }),
-            )
-            .await
-            .map_err(|e| format!("{e:#}"));
-            Event::Installed { slug, result }
+            let result = installer::install_game(&api, &paths, &slug, &version, &preserve, control, on_step).await;
+            Event::Installed { slug, repair: false, result }
         });
+    }
+
+    /// Enregistre une opération qui peut durer : de quoi la suivre, et de quoi l'arrêter.
+    fn start_op(&mut self, slug: &str, op: Op) -> (Arc<Control>, installer::Report) {
+        let control = Arc::new(Control::new());
+        self.ops.insert(slug.into(), op);
+        self.controls.insert(slug.into(), control.clone());
+        let (emitter, slug) = (self.backend.emitter.clone(), slug.to_string());
+        (control, Arc::new(move |step| emitter.emit(Event::Step { slug: slug.clone(), step })))
+    }
+
+    /// Relit un jeu installé par morceaux et ne retélécharge que ce qui est abîmé.
+    fn repair(&mut self, slug: &str) {
+        let Some(game) = self.installed.games.get(slug).cloned() else { return };
+        if self.ops.contains_key(slug) || self.running.contains(slug) {
+            return;
+        }
+        self.notice = None;
+        let (control, on_step) = self.start_op(slug, Op::Checking { done: 0, total: 0 });
+        let (paths, slug) = (self.paths.clone(), slug.to_string());
+        self.backend.spawn(async move {
+            let result = installer::repair_game(&paths, &slug, &game, control, on_step).await;
+            Event::Installed { slug, repair: true, result }
+        });
+    }
+
+    /// Efface un téléchargement interrompu ; le jeu déjà installé reste intact.
+    fn discard(&mut self, slug: &str) {
+        self.ops.insert(slug.into(), Op::Uninstalling);
+        let (dir, slug) = (self.paths.game_dir(slug), slug.to_string());
+        let rt = self.backend.rt.handle().clone();
+        self.backend.spawn(async move {
+            let result = rt
+                .spawn_blocking(move || chunks::discard(&dir))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| format!("{e:#}")));
+            Event::Discarded { slug, result }
+        });
+    }
+
+    fn local(&self, slug: &str) -> chunks::Local {
+        self.locals.get(slug).copied().unwrap_or_default()
+    }
+
+    /// Relit sur le disque où en est chaque jeu. Gardé en mémoire : l'écran en a besoin à chaque image.
+    fn refresh_locals(&mut self) {
+        let slugs = self.games.iter().map(|g| &g.slug).chain(self.installed.games.keys());
+        self.locals = slugs.map(|s| (s.clone(), chunks::local(&self.paths.game_dir(s)))).collect();
+    }
+
+    /// Faux si le joueur a arrêté cette mise à jour, ou si elle vient d'échouer.
+    fn auto_update_allowed(&self, slug: &str) -> bool {
+        self.held.get(slug).is_none_or(|until| until.is_some_and(|t| Instant::now() >= t))
     }
 
     /// `wipe` supprime aussi les sauvegardes et réglages du jeu.
@@ -850,7 +942,7 @@ impl HubApp {
     /// Lance un jeu. On obtient d'abord la session de jeu du compte, pour que le joueur
     /// y soit connecté sans rien saisir.
     fn play(&mut self, slug: &str) {
-        if self.running.contains(slug) || !self.installed.games.contains_key(slug) {
+        if !self.can_start(slug) {
             return;
         }
         // Jeu en alpha : on prévient d'abord, sauf si le joueur a demandé à ne plus le voir.
@@ -861,8 +953,19 @@ impl HubApp {
         self.start_game(slug);
     }
 
+    fn can_start(&mut self, slug: &str) -> bool {
+        if self.running.contains(slug) || self.ops.contains_key(slug) || !self.installed.games.contains_key(slug) {
+            return false;
+        }
+        if self.local(slug).broken {
+            self.notice = Some("La dernière mise à jour n'est pas terminée : reprenez-la avant de jouer.".into());
+            return false;
+        }
+        true
+    }
+
     fn start_game(&mut self, slug: &str) {
-        if self.running.contains(slug) || !self.installed.games.contains_key(slug) {
+        if !self.can_start(slug) {
             return;
         }
         self.notice = None;
@@ -1133,12 +1236,13 @@ impl HubApp {
                                 }
                             }
                             self.games = games;
+                            self.refresh_locals();
                             self.games_loaded = true;
                             if self.settings.auto_update_games {
                                 let outdated: Vec<(String, GameVersionInfo)> = self
                                     .games
                                     .iter()
-                                    .filter(|g| self.needs_update(g) && !self.running.contains(&g.slug))
+                                    .filter(|g| self.needs_update(g) && !self.running.contains(&g.slug) && self.auto_update_allowed(&g.slug))
                                     .filter_map(|g| g.latest.clone().map(|l| (g.slug.clone(), l)))
                                     .collect();
                                 for (slug, latest) in outdated {
@@ -1159,28 +1263,62 @@ impl HubApp {
                         Err(e) => self.notice = Some(e.message),
                     }
                 }
-                Event::Progress { slug, done, total } => {
-                    if let Some(op @ Op::Downloading { .. }) = self.ops.get_mut(&slug) {
-                        *op = Op::Downloading { done, total };
+                Event::Step { slug, step } => {
+                    if let Some(op) = self.ops.get_mut(&slug) {
+                        match (step, op) {
+                            (Step::Fetching { done, total }, Op::Fetching { done: d, total: t, rate }) => {
+                                (*d, *t) = (done, total);
+                                rate.update(done);
+                            }
+                            (Step::Fetching { done, total }, op) => *op = Op::Fetching { done, total, rate: Rate::new(done) },
+                            (Step::Downloading { done, total }, op) => *op = Op::Downloading { done, total },
+                            (Step::Checking { done, total }, op) => *op = Op::Checking { done, total },
+                            (Step::Extracting | Step::Placing, op) => *op = Op::Extracting,
+                        }
                     }
                 }
-                Event::Extracting { slug } => {
-                    self.ops.insert(slug, Op::Extracting);
-                }
-                Event::Installed { slug, result } => {
+                Event::Installed { slug, repair, result } => {
                     self.ops.remove(&slug);
+                    self.controls.remove(&slug);
+                    self.refresh_locals();
                     match result {
-                        Ok(game) => {
-                            let event = if self.installed.games.contains_key(&slug) { "update" } else { "install" };
-                            self.track(event, &slug, &game.version);
-                            self.installed.games.insert(slug, game);
+                        Ok(done) => {
+                            if repair {
+                                self.notice = Some(match done.rebuilt {
+                                    0 => "Vérification terminée : tous les fichiers sont en bon état.".into(),
+                                    1 => "Réparation terminée : 1 fichier remis en état.".into(),
+                                    n => format!("Réparation terminée : {n} fichiers remis en état."),
+                                });
+                            } else {
+                                let event = if self.installed.games.contains_key(&slug) { "update" } else { "install" };
+                                self.track(event, &slug, &done.game.version);
+                            }
+                            self.installed.games.insert(slug, done.game);
                             self.installed.save(&self.paths);
                         }
-                        Err(e) => self.notice = Some(format!("Installation échouée : {e}")),
+                        // Arrêtée par le joueur : elle reprendra quand il le demandera.
+                        Err(e) if e.is::<chunks::Stopped>() => {
+                            self.held.insert(slug, None);
+                        }
+                        Err(e) => {
+                            if self.local(&slug).unfinished {
+                                self.held.insert(slug, Some(Instant::now() + RESUME_EVERY));
+                            }
+                            let what = if repair { "Réparation" } else { "Installation" };
+                            self.notice = Some(format!("{what} échouée : {e:#}"));
+                        }
+                    }
+                }
+                Event::Discarded { slug, result } => {
+                    self.ops.remove(&slug);
+                    self.refresh_locals();
+                    if let Err(e) = result {
+                        self.notice = Some(format!("Suppression échouée : {e}"));
                     }
                 }
                 Event::Uninstalled { slug, result } => {
                     self.ops.remove(&slug);
+                    self.refresh_locals();
                     match result {
                         Ok(()) => {
                             if let Some(game) = self.installed.games.remove(&slug) {
@@ -1907,16 +2045,35 @@ impl HubApp {
         if self.running.contains(&game.slug) {
             return (TEXT, "En cours d'exécution".into());
         }
+        let local = self.local(&game.slug);
         match (self.ops.get(&game.slug), installed, &game.latest) {
+            (Some(Op::Checking { done, total }), _, _) => {
+                (ACCENT, format!("Vérification · {:.0} %", fraction(*done, *total) * 100.0))
+            }
+            (Some(Op::Fetching { done, total, rate }), _, _) => {
+                let left = total.saturating_sub(*done);
+                if self.paused(&game.slug) {
+                    (MUTED, format!("En pause · reste {}", bytes(left)))
+                } else if rate.speed < 1000.0 {
+                    (ACCENT, format!("Téléchargement · reste {}", bytes(left)))
+                } else {
+                    let time = remaining(left as f64 / rate.speed);
+                    (ACCENT, format!("Reste {} · {}/s · {time}", bytes(left), bytes(rate.speed as u64)))
+                }
+            }
             (Some(Op::Downloading { done, total }), _, _) => {
                 (ACCENT, format!("Téléchargement · {} / {}", bytes(*done), bytes(*total)))
             }
             (Some(Op::Extracting), _, _) => (ACCENT, "Installation…".into()),
             (Some(Op::Uninstalling), _, _) => (MUTED, "Désinstallation…".into()),
+            (None, Some(_), _) if local.broken => (TEXT, "Mise à jour interrompue".into()),
             (None, Some(i), Some(l)) if i.version != l.version => {
                 (TEXT, format!("Mise à jour · v{}", l.version))
             }
             (None, Some(i), _) => (TEXT, format!("Installé · v{}", i.version)),
+            (None, None, _) if local.unfinished => (MUTED, "Installation interrompue".into()),
+            // La liste d'un jeu publié par morceaux ne dit rien de sa vraie taille.
+            (None, None, Some(l)) if l.size_bytes < SMALL_ARCHIVE => (MUTED, "Non installé".into()),
             (None, None, Some(l)) => (MUTED, format!("Non installé · {}", bytes(l.size_bytes as u64))),
             (None, None, None) => (MUTED, "Bientôt disponible".into()),
         }
@@ -1980,6 +2137,36 @@ impl HubApp {
         );
     }
 
+    fn paused(&self, slug: &str) -> bool {
+        self.controls.get(slug).is_some_and(|c| c.get() == Order::Pause)
+    }
+
+    /// Progression d'un gros jeu : la barre, et de quoi mettre en pause ou arrêter.
+    fn chunks_progress(&self, ui: &mut egui::Ui, slug: &str, done: u64, total: u64, can_pause: bool) {
+        let Some(control) = self.controls.get(slug) else { return };
+        let size = egui::vec2(36.0, 36.0);
+        if action_button(ui, &STOP.to_string(), RAISED, TEXT, size, true)
+            .on_hover_text("Arrêter. Ce qui est déjà téléchargé est gardé.")
+            .clicked()
+        {
+            control.set(Order::Stop);
+        }
+        if can_pause {
+            let paused = self.paused(slug);
+            let (icon, hint, order) = if paused { (PLAY, "Reprendre", Order::Run) } else { (PAUSE, "Mettre en pause", Order::Pause) };
+            if action_button(ui, &icon.to_string(), RAISED, TEXT, size, true).on_hover_text(hint).clicked() {
+                control.set(order);
+            }
+        }
+        ui.add(
+            ProgressBar::new(fraction(done, total))
+                .desired_width(ui.available_width())
+                .desired_height(6.0)
+                .corner_radius(CornerRadius::same(RADIUS))
+                .fill(ACCENT),
+        );
+    }
+
     /// Zone d'action d'une carte : un seul bouton principal, ou la progression en cours.
     fn card_action(&mut self, ui: &mut egui::Ui, game: &GameInfo, installed: bool, running: bool) {
         let slug = game.slug.as_str();
@@ -1994,6 +2181,14 @@ impl HubApp {
                 );
                 return;
             }
+            Some(Op::Checking { done, total }) => {
+                self.chunks_progress(ui, slug, *done, *total, false);
+                return;
+            }
+            Some(Op::Fetching { done, total, .. }) => {
+                self.chunks_progress(ui, slug, *done, *total, true);
+                return;
+            }
             Some(Op::Extracting) | Some(Op::Uninstalling) => {
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.spinner();
@@ -2006,6 +2201,7 @@ impl HubApp {
 
         // Hors ligne, pas de mise à jour possible : on joue à la version installée.
         let needs_update = !self.offline && self.needs_update(game);
+        let local = self.local(slug);
 
         // Menu secondaire (à droite) : actions rares, hors du chemin principal.
         if !running {
@@ -2013,7 +2209,7 @@ impl HubApp {
                 ui.spacing_mut().button_padding = egui::vec2(12.0, 11.0);
                 ui.menu_button(RichText::new("•••").color(MUTED), |ui| {
                     ui.set_min_width(190.0);
-                    if needs_update && ui.button("Jouer sans mettre à jour").clicked() {
+                    if needs_update && !local.broken && ui.button("Jouer sans mettre à jour").clicked() {
                         self.play(slug);
                         ui.close();
                     }
@@ -2021,7 +2217,21 @@ impl HubApp {
                         self.selected = Some(slug.to_string());
                         ui.close();
                     }
+                    if local.unfinished && !local.broken && ui.button("Effacer le téléchargement").clicked() {
+                        self.discard(slug);
+                        ui.close();
+                    }
                     if installed {
+                        if local.chunked
+                            && !self.offline
+                            && ui
+                                .button("Réparer")
+                                .on_hover_text("Relit tous les fichiers du jeu et retélécharge ce qui est abîmé.")
+                                .clicked()
+                        {
+                            self.repair(slug);
+                            ui.close();
+                        }
                         if ui.button("Désinstaller").clicked() {
                             self.confirm_uninstall = Some(slug.to_string());
                             self.uninstall_wipe = false;
@@ -2040,8 +2250,9 @@ impl HubApp {
             (true, _) if running => {
                 action_button(ui, "En cours…", RAISED, MUTED, size, false);
             }
-            (true, Some(latest)) if needs_update => {
-                if action_button(ui, &format!("{REFRESH}   Mettre à jour"), ACCENT, ON_ACCENT, size, true).clicked() {
+            (true, Some(latest)) if needs_update || local.broken && !self.offline => {
+                let label = if local.unfinished { "Reprendre" } else { "Mettre à jour" };
+                if action_button(ui, &format!("{REFRESH}   {label}"), ACCENT, ON_ACCENT, size, true).clicked() {
                     self.install(slug, latest.clone());
                 }
             }
@@ -2055,7 +2266,8 @@ impl HubApp {
                     .on_disabled_hover_text("L'installation demande une connexion au serveur.");
             }
             (false, Some(latest)) => {
-                if action_button(ui, &format!("{DOWNLOAD}   Installer"), RAISED, TEXT, size, true).clicked() {
+                let label = if local.unfinished { "Reprendre" } else { "Installer" };
+                if action_button(ui, &format!("{DOWNLOAD}   {label}"), RAISED, TEXT, size, true).clicked() {
                     self.install(slug, latest.clone());
                 }
             }
@@ -2357,6 +2569,15 @@ impl HubApp {
                         });
                     });
             });
+    }
+}
+
+impl Drop for HubApp {
+    fn drop(&mut self) {
+        // Fermer l'application attend la fin des travaux en cours : on leur demande de s'arrêter.
+        for control in self.controls.values() {
+            control.set(Order::Stop);
+        }
     }
 }
 
@@ -2706,7 +2927,17 @@ fn fraction(done: u64, total: u64) -> f32 {
     }
 }
 
-fn bytes(n: u64) -> String {
+/// Temps restant d'un téléchargement, à la minute : « 5 min », « 2 h 05 ».
+fn remaining(seconds: f64) -> String {
+    let minutes = (seconds / 60.0).ceil().max(1.0) as u64;
+    if minutes < 60 {
+        format!("{minutes} min")
+    } else {
+        format!("{} h {:02}", minutes / 60, minutes % 60)
+    }
+}
+
+pub(crate) fn bytes(n: u64) -> String {
     const UNITS: [&str; 4] = ["o", "Ko", "Mo", "Go"];
     let mut value = n as f64;
     let mut unit = 0;
