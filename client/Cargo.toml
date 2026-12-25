@@ -1,6 +1,6 @@
 [package]
 name = "epicube-hub"
-version = "0.1.13"
+version = "0.1.14"
 edition = "2024"
 description = "Epicube Hub : le lanceur des jeux Epicube"
 license = "MIT"
@@ -15,6 +15,7 @@ directories = "6.0.0"
 eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11"] }
 futures-util = "0.3.34"
 hex = "0.4.3"
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 epicube-hub-shared = { version = "0.1.0", path = "../shared" }
 reqwest = { version = "0.13.5", features = ["json", "query", "stream"] }
 self-replace = "1.5.1"

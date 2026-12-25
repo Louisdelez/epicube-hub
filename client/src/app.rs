@@ -2846,7 +2846,34 @@ fn logo(ui: &mut egui::Ui, size: f32) {
     ui.add(egui::Image::new(&texture).fit_to_exact_size(egui::vec2(size, size)));
 }
 
-/// Jaquette générée : une couleur propre à chaque jeu et ses initiales.
+/// Couverture d'un jeu, livrée avec l'application. `None` : sa jaquette est générée.
+fn cover_file(slug: &str) -> Option<&'static [u8]> {
+    match slug {
+        "moba-arena" => Some(include_bytes!("../assets/covers/moba-arena.jpg")),
+        _ => None,
+    }
+}
+
+/// Couverture réduite aux pixels exacts de l'écran, envoyée une fois à la carte graphique.
+fn cover_texture(ui: &egui::Ui, slug: &str, size: egui::Vec2) -> Option<egui::TextureHandle> {
+    let file = cover_file(slug)?;
+    let px = size * ui.ctx().pixels_per_point();
+    let (w, h) = (px.x.round().max(1.0) as u32, px.y.round().max(1.0) as u32);
+    let id = egui::Id::unique(("game_cover", slug, w, h));
+    if let Some(texture) = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return Some(texture);
+    }
+    let pixels = image::load_from_memory(file)
+        .ok()?
+        .resize_to_fill(w, h, image::imageops::FilterType::Lanczos3)
+        .into_rgb8();
+    let pixels = egui::ColorImage::from_rgb([w as usize, h as usize], &pixels);
+    let texture = ui.ctx().load_texture(format!("cover_{slug}"), pixels, egui::TextureOptions::LINEAR);
+    ui.ctx().data_mut(|d| d.insert_temp(id, texture.clone()));
+    Some(texture)
+}
+
+/// Jaquette d'un jeu : sa couverture ou, à défaut, une nuance qui lui est propre et ses initiales.
 fn paint_cover(ui: &egui::Ui, rect: egui::Rect, game: &GameInfo, hovered: bool) {
     let hash = game
         .slug
@@ -2859,27 +2886,32 @@ fn paint_cover(ui: &egui::Ui, rect: egui::Rect, game: &GameInfo, hovered: bool) 
 
     ui.painter().rect_filled(rect, top, base);
 
-    let initials: String = game
-        .name
-        .split_whitespace()
-        .filter_map(|w| w.chars().next())
-        .take(2)
-        .flat_map(|c| c.to_uppercase())
-        .collect();
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        initials,
-        egui::FontId::proportional(44.0),
-        Color32::from_white_alpha(235),
-    );
+    if let Some(cover) = cover_texture(ui, &game.slug, rect.size()) {
+        let whole = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        ui.painter().image(cover.id(), rect, whole, Color32::WHITE);
+    } else {
+        let initials: String = game
+            .name
+            .split_whitespace()
+            .filter_map(|w| w.chars().next())
+            .take(2)
+            .flat_map(|c| c.to_uppercase())
+            .collect();
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            initials,
+            egui::FontId::proportional(44.0),
+            Color32::from_white_alpha(235),
+        );
+    }
     if hovered {
         ui.painter().rect_filled(rect, top, Color32::from_white_alpha(14));
     }
     stage_badge(ui.painter(), rect.min + egui::vec2(12.0, 12.0), stage(&game.slug));
 }
 
-/// Avancement d'un jeu : Epicube Craft est en bêta, les autres en alpha.
+/// Avancement d'un jeu : Epicube Craft et Moba Arena sont en bêta, les autres en alpha.
 #[derive(Clone, Copy, PartialEq)]
 enum Stage {
     Alpha,
@@ -2887,7 +2919,7 @@ enum Stage {
 }
 
 fn stage(slug: &str) -> Stage {
-    if slug == "epicube-craft" { Stage::Beta } else { Stage::Alpha }
+    if matches!(slug, "epicube-craft" | "moba-arena") { Stage::Beta } else { Stage::Alpha }
 }
 
 /// Bandeau « ALPHA » (jaune) ou « BETA » (rouge), coin haut gauche en `at`.
