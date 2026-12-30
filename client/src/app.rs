@@ -23,8 +23,9 @@ use crate::{
     api::{Api, ApiFail, ApiResult, ChatMessage, Friend, FriendList},
     chunks::{self, Control, Order},
     game_auth::{self, GameSession},
-    config::{Installed, Paths, Session, Settings},
-    icons::{CLOUD_OFF, DOWNLOAD, LIBRARY, LOG_OUT, PAUSE, PLAY, REFRESH, SEARCH, SETTINGS, STOP, STORE, USERS},
+    config::{Installed, InstalledGame, Paths, Session, Settings},
+    disks::{self, Disk},
+    icons::{CLOUD_OFF, DISK, DOWNLOAD, FOLDER, LIBRARY, LOG_OUT, PAUSE, PLAY, REFRESH, SEARCH, SETTINGS, STOP, STORE, USERS},
     installer::{self, Step},
     offline::SavedAccount,
     report, VERSION,
@@ -59,6 +60,8 @@ const REFRESH_EVERY: Duration = Duration::from_secs(60);
 /// Intervalle entre deux recherches de mise à jour de l'application (GitHub limite le
 /// nombre de requêtes sans compte : on reste très en dessous).
 const HUB_CHECK_EVERY: Duration = Duration::from_secs(30 * 60);
+/// Rythme de relecture des disques, quand l'écran en dépend : on peut en brancher un à tout moment.
+const DISKS_EVERY: Duration = Duration::from_secs(3);
 /// Hors ligne : intervalle entre deux tentatives de reconnexion au serveur.
 const RECONNECT_EVERY: Duration = Duration::from_secs(20);
 /// Gros jeu dont la mise à jour automatique a échoué : attente avant de la reprendre, ce qui
@@ -86,6 +89,7 @@ enum Event {
     HubLatest(Option<HubRelease>),
     LibraryChanged(ApiResult<()>),
     PasswordChanged(ApiResult<()>),
+    Disks(Vec<Disk>),
     UpdateProgress { done: u64, total: u64 },
     UpdateDone(Result<(), String>),
     Friends(ApiResult<FriendList>),
@@ -186,6 +190,14 @@ struct ReportForm {
     error: Option<String>,
 }
 
+/// Fenêtre d'installation : le jeu demandé et le disque choisi.
+struct InstallForm {
+    slug: String,
+    version: GameVersionInfo,
+    /// Dossier de jeux du disque choisi, comme `Disk::library`.
+    library: Option<std::path::PathBuf>,
+}
+
 enum Op {
     Downloading { done: u64, total: u64 },
     Extracting,
@@ -248,6 +260,13 @@ pub struct HubApp {
     hub_checked: bool,
     search: String,
     installed: Installed,
+    /// Disques où installer des jeux. Vide tant qu'ils n'ont pas été lus.
+    disks: Vec<Disk>,
+    last_disks: Instant,
+    /// Jeux installés sur un disque débranché.
+    unplugged: HashSet<String>,
+    /// Installation demandée : le joueur choisit le disque.
+    install_form: Option<InstallForm>,
     ops: HashMap<String, Op>,
     /// De quoi mettre en pause ou arrêter les installations en cours.
     controls: HashMap<String, Arc<Control>>,
@@ -342,11 +361,16 @@ impl HubApp {
             last_refresh: Instant::now(),
             last_hub_check: Instant::now(),
             selected: None,
-            nav: Nav::Library,
+            // Aide au développement : EPICUBE_HUB_OUVRIR=parametres ouvre cette page au démarrage.
+            nav: if std::env::var("EPICUBE_HUB_OUVRIR").is_ok_and(|v| v == "parametres") { Nav::Settings } else { Nav::Library },
             lib_filter: LibFilter::All,
             pw: PwForm::default(),
             hub_checked: false,
             search: String::new(),
+            disks: Vec::new(),
+            last_disks: Instant::now() - DISKS_EVERY,
+            unplugged: HashSet::new(),
+            install_form: None,
             ops: HashMap::new(),
             controls: HashMap::new(),
             locals: HashMap::new(),
@@ -802,8 +826,57 @@ impl HubApp {
             .spawn(async move { Event::Games(api.games().await) });
     }
 
+    /// Emplacements d'un jeu, sur le disque où il est installé (ou en train de l'être).
+    fn paths_of(&self, slug: &str) -> Paths {
+        self.paths.in_library(self.installed.library(slug))
+    }
+
+    /// Relit les disques en arrière-plan : l'un d'eux peut être en veille.
+    fn refresh_disks(&mut self) {
+        self.last_disks = Instant::now();
+        let (paths, rt) = (self.paths.clone(), self.backend.rt.handle().clone());
+        self.backend.spawn(async move {
+            Event::Disks(rt.spawn_blocking(move || disks::list(&paths)).await.unwrap_or_default())
+        });
+    }
+
+    /// Suit les disques branchés et débranchés tant que l'écran en dépend.
+    fn watch_disks(&mut self, ctx: &egui::Context) {
+        let shown = self.nav == Nav::Settings || self.install_form.is_some();
+        if !shown && self.unplugged.is_empty() {
+            return;
+        }
+        if self.last_disks.elapsed() >= DISKS_EVERY {
+            self.last_disks = Instant::now();
+            self.refresh_locals();
+            if shown {
+                self.refresh_disks();
+            }
+        }
+        ctx.request_repaint_after(DISKS_EVERY);
+    }
+
+    /// Première installation d'un jeu : le joueur choisit d'abord le disque.
+    fn ask_install(&mut self, slug: &str, version: GameVersionInfo) {
+        let library = self.settings.default_library.clone();
+        self.install_form = Some(InstallForm { slug: slug.into(), version, library });
+        self.refresh_disks();
+    }
+
+    /// Installe un jeu dans le dossier de jeux `library` (`None` : celui de l'application).
+    fn install_in(&mut self, slug: &str, version: GameVersionInfo, library: Option<std::path::PathBuf>) {
+        // Retenu tout de suite : une installation interrompue reprend sur le même disque.
+        match library {
+            Some(library) => self.installed.started.insert(slug.into(), library),
+            None => self.installed.started.remove(slug),
+        };
+        self.installed.save(&self.paths);
+        self.install(slug, version);
+    }
+
+    /// Installe, met à jour ou reprend un jeu, là où il est déjà.
     fn install(&mut self, slug: &str, version: GameVersionInfo) {
-        if self.ops.contains_key(slug) {
+        if self.ops.contains_key(slug) || self.is_unplugged(slug) {
             return;
         }
         self.notice = None;
@@ -817,9 +890,15 @@ impl HubApp {
             .map(|g| g.preserve.clone())
             .or_else(|| self.installed.games.get(slug).map(|i| i.preserve.clone()))
             .unwrap_or_default();
-        let (api, paths, slug) = (self.api.clone(), self.paths.clone(), slug.to_string());
+        // Sauvegardes laissées sur un autre disque : seulement si le jeu n'est pas déjà installé.
+        let elsewhere = if self.installed.games.contains_key(slug) {
+            Vec::new()
+        } else {
+            self.disks.iter().map(|d| d.folder.clone()).collect()
+        };
+        let (api, paths, slug) = (self.api.clone(), self.paths_of(slug), slug.to_string());
         self.backend.spawn(async move {
-            let result = installer::install_game(&api, &paths, &slug, &version, &preserve, control, on_step).await;
+            let result = installer::install_game(&api, &paths, &slug, &version, &preserve, elsewhere, control, on_step).await;
             Event::Installed { slug, repair: false, result }
         });
     }
@@ -836,12 +915,12 @@ impl HubApp {
     /// Relit un jeu installé par morceaux et ne retélécharge que ce qui est abîmé.
     fn repair(&mut self, slug: &str) {
         let Some(game) = self.installed.games.get(slug).cloned() else { return };
-        if self.ops.contains_key(slug) || self.running.contains(slug) {
+        if self.ops.contains_key(slug) || self.running.contains(slug) || self.is_unplugged(slug) {
             return;
         }
         self.notice = None;
         let (control, on_step) = self.start_op(slug, Op::Checking { done: 0, total: 0 });
-        let (paths, slug) = (self.paths.clone(), slug.to_string());
+        let (paths, slug) = (self.paths_of(slug), slug.to_string());
         self.backend.spawn(async move {
             let result = installer::repair_game(&paths, &slug, &game, control, on_step).await;
             Event::Installed { slug, repair: true, result }
@@ -851,7 +930,7 @@ impl HubApp {
     /// Efface un téléchargement interrompu ; le jeu déjà installé reste intact.
     fn discard(&mut self, slug: &str) {
         self.ops.insert(slug.into(), Op::Uninstalling);
-        let (dir, slug) = (self.paths.game_dir(slug), slug.to_string());
+        let (dir, slug) = (self.paths_of(slug).game_dir(slug), slug.to_string());
         let rt = self.backend.rt.handle().clone();
         self.backend.spawn(async move {
             let result = rt
@@ -870,7 +949,19 @@ impl HubApp {
     /// Relit sur le disque où en est chaque jeu. Gardé en mémoire : l'écran en a besoin à chaque image.
     fn refresh_locals(&mut self) {
         let slugs = self.games.iter().map(|g| &g.slug).chain(self.installed.games.keys());
-        self.locals = slugs.map(|s| (s.clone(), chunks::local(&self.paths.game_dir(s)))).collect();
+        self.locals = slugs.map(|s| (s.clone(), chunks::local(&self.paths_of(s).game_dir(s)))).collect();
+        let missing = self.installed.games.iter().filter(|(_, game)| game.unplugged());
+        self.unplugged = missing.map(|(slug, _)| slug.clone()).collect();
+    }
+
+    /// Vrai, en le disant au joueur, si ce jeu est sur un disque débranché.
+    fn is_unplugged(&mut self, slug: &str) -> bool {
+        let Some(library) = self.installed.games.get(slug).filter(|g| g.unplugged()).and_then(|g| g.library.as_ref()) else {
+            return false;
+        };
+        self.notice = Some(format!("Branchez le disque « {} » : ce jeu y est installé.", disks::label(library)));
+        self.unplugged.insert(slug.into());
+        true
     }
 
     /// Faux si le joueur a arrêté cette mise à jour, ou si elle vient d'échouer.
@@ -880,6 +971,13 @@ impl HubApp {
 
     /// `wipe` supprime aussi les sauvegardes et réglages du jeu.
     fn uninstall(&mut self, slug: &str, wipe: bool) {
+        // Disque débranché : on ne peut qu'oublier le jeu, ses fichiers restent là-bas.
+        if self.installed.games.get(slug).is_some_and(InstalledGame::unplugged) {
+            self.installed.games.remove(slug);
+            self.installed.save(&self.paths);
+            self.refresh_locals();
+            return;
+        }
         self.ops.insert(slug.into(), Op::Uninstalling);
         let preserve = self
             .installed
@@ -887,7 +985,7 @@ impl HubApp {
             .get(slug)
             .map(|i| i.preserve.clone())
             .unwrap_or_default();
-        let (paths, slug) = (self.paths.clone(), slug.to_string());
+        let (paths, slug) = (self.paths_of(slug), slug.to_string());
         let rt = self.backend.rt.handle().clone();
         self.backend.spawn(async move {
             let s = slug.clone();
@@ -957,6 +1055,9 @@ impl HubApp {
         if self.running.contains(slug) || self.ops.contains_key(slug) || !self.installed.games.contains_key(slug) {
             return false;
         }
+        if self.is_unplugged(slug) {
+            return false;
+        }
         if self.local(slug).broken {
             self.notice = Some("La dernière mise à jour n'est pas terminée : reprenez-la avant de jouer.".into());
             return false;
@@ -999,7 +1100,8 @@ impl HubApp {
         // Le jeu reçoit le compte du joueur, et l'adresse du Hub pour sa bibliothèque de mods.
         let mut env: Vec<(&str, &str)> = session.as_ref().map(|s| s.env().to_vec()).unwrap_or_default();
         env.push((game_auth::HUB_ENV, self.settings.server_url.as_str()));
-        match installer::launch_game(&self.paths, slug, game, &env) {
+        let paths = self.paths_of(slug);
+        match installer::launch_game(&paths, slug, game, &env) {
             Ok(mut child) => {
                 self.track("launch", slug, &game.version);
                 if self.settings.minimize_on_launch {
@@ -1009,7 +1111,7 @@ impl HubApp {
                         .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                 }
                 let (emitter, slug) = (self.backend.emitter.clone(), slug.to_string());
-                let (paths, game, started) = (self.paths.clone(), game.clone(), std::time::SystemTime::now());
+                let (game, started) = (game.clone(), std::time::SystemTime::now());
                 std::thread::spawn(move || {
                     let status = child.wait().ok();
                     let ended = report::collect(&paths, &slug, &game, started, status);
@@ -1044,7 +1146,7 @@ impl HubApp {
         let Some(game) = self.installed.games.get(slug) else {
             return;
         };
-        let ended = report::last_run(&self.paths, slug, game);
+        let ended = report::last_run(&self.paths_of(slug), slug, game);
         self.open_report(slug, REPORT_PROBLEM, ended);
     }
 
@@ -1242,7 +1344,7 @@ impl HubApp {
                                 let outdated: Vec<(String, GameVersionInfo)> = self
                                     .games
                                     .iter()
-                                    .filter(|g| self.needs_update(g) && !self.running.contains(&g.slug) && self.auto_update_allowed(&g.slug))
+                                    .filter(|g| self.needs_update(g) && !self.unplugged.contains(&g.slug) && !self.running.contains(&g.slug) && self.auto_update_allowed(&g.slug))
                                     .filter_map(|g| g.latest.clone().map(|l| (g.slug.clone(), l)))
                                     .collect();
                                 for (slug, latest) in outdated {
@@ -1277,10 +1379,15 @@ impl HubApp {
                         }
                     }
                 }
+                Event::Disks(disks) => self.disks = disks,
                 Event::Installed { slug, repair, result } => {
                     self.ops.remove(&slug);
                     self.controls.remove(&slug);
                     self.refresh_locals();
+                    // Le disque choisi n'est retenu que s'il reste quelque chose à y reprendre.
+                    if (result.is_ok() || !self.local(&slug).unfinished) && self.installed.started.remove(&slug).is_some() {
+                        self.installed.save(&self.paths);
+                    }
                     match result {
                         Ok(done) => {
                             if repair {
@@ -1311,10 +1418,14 @@ impl HubApp {
                 }
                 Event::Discarded { slug, result } => {
                     self.ops.remove(&slug);
-                    self.refresh_locals();
-                    if let Err(e) = result {
-                        self.notice = Some(format!("Suppression échouée : {e}"));
+                    match result {
+                        Ok(()) => {
+                            self.installed.started.remove(&slug);
+                            self.installed.save(&self.paths);
+                        }
+                        Err(e) => self.notice = Some(format!("Suppression échouée : {e}")),
                     }
+                    self.refresh_locals();
                 }
                 Event::Uninstalled { slug, result } => {
                     self.ops.remove(&slug);
@@ -1749,6 +1860,7 @@ impl HubApp {
 
         let ctx = ui.ctx().clone();
         self.details_modal(&ctx, &games);
+        self.install_modal(&ctx, &games);
         self.uninstall_modal(&ctx, &games);
         self.alpha_modal(&ctx, &games);
         self.report_modal(&ctx, &games);
@@ -2004,13 +2116,51 @@ impl HubApp {
         if changed {
             self.settings.save(&self.paths);
         }
-        let games_dir = self.paths.games_dir();
-        let dir_text = games_dir.display().to_string();
-        setting_row(ui, "Dossier d'installation", Some(&dir_text), |ui| {
-            if action_button(ui, "Ouvrir", RAISED, TEXT, egui::vec2(120.0, 36.0), true).clicked() {
-                open_folder(&games_dir);
+        // ----- Disques -----
+        section(ui, "DISQUE D'INSTALLATION PAR DÉFAUT");
+        ui.label(
+            RichText::new(
+                "Proposé d'office pour télécharger et installer un jeu. Vous pouvez en choisir un autre à chaque \
+                 installation. Les jeux déjà installés ne bougent pas.",
+            )
+            .small()
+            .color(MUTED),
+        );
+        ui.add_space(6.0);
+        if self.disks.is_empty() {
+            ui.spinner();
+        }
+        let mut chosen = None;
+        for disk in &self.disks {
+            let default = disk.library == self.settings.default_library;
+            let desc = format!("{}\n{}", disk_space(disk), disk.folder.display());
+            setting_row(ui, &disk.name, Some(&desc), |ui| {
+                let size = egui::vec2(120.0, 36.0);
+                if default {
+                    action_button(ui, "Par défaut", ACCENT, ON_ACCENT, size, true);
+                } else if action_button(ui, "Choisir", RAISED, TEXT, size, disk.writable).clicked() {
+                    chosen = Some(disk.library.clone());
+                }
+                if disk.folder.is_dir()
+                    && action_button(ui, &FOLDER.to_string(), RAISED, TEXT, egui::vec2(40.0, 36.0), true)
+                        .on_hover_text("Ouvrir le dossier des jeux")
+                        .clicked()
+                {
+                    open_folder(&disk.folder);
+                }
+            });
+        }
+        if let Some(library) = self.settings.default_library.as_ref().filter(|_| !self.disks.is_empty()) {
+            if !self.disks.iter().any(|d| d.library.as_ref() == Some(library)) {
+                setting_row(ui, &disks::label(library), Some("Disque débranché : un autre sera proposé en attendant."), |ui| {
+                    action_button(ui, "Par défaut", RAISED, MUTED, egui::vec2(120.0, 36.0), false);
+                });
             }
-        });
+        }
+        if let Some(library) = chosen {
+            self.settings.default_library = library;
+            self.settings.save(&self.paths);
+        }
 
         // ----- Hub -----
         section(ui, "APPLICATION");
@@ -2044,6 +2194,9 @@ impl HubApp {
         let installed = self.installed.games.get(&game.slug);
         if self.running.contains(&game.slug) {
             return (TEXT, "En cours d'exécution".into());
+        }
+        if let Some(library) = installed.and_then(|i| i.library.as_ref()).filter(|_| self.unplugged.contains(&game.slug)) {
+            return (MUTED, format!("Disque « {} » débranché", disks::label(library)));
         }
         let local = self.local(&game.slug);
         match (self.ops.get(&game.slug), installed, &game.latest) {
@@ -2200,7 +2353,8 @@ impl HubApp {
         }
 
         // Hors ligne, pas de mise à jour possible : on joue à la version installée.
-        let needs_update = !self.offline && self.needs_update(game);
+        let unplugged = self.unplugged.contains(slug);
+        let needs_update = !self.offline && !unplugged && self.needs_update(game);
         let local = self.local(slug);
 
         // Menu secondaire (à droite) : actions rares, hors du chemin principal.
@@ -2250,6 +2404,10 @@ impl HubApp {
             (true, _) if running => {
                 action_button(ui, "En cours…", RAISED, MUTED, size, false);
             }
+            (true, _) if unplugged => {
+                action_button(ui, "Disque débranché", RAISED, MUTED, size, false)
+                    .on_disabled_hover_text("Branchez le disque où ce jeu est installé.");
+            }
             (true, Some(latest)) if needs_update || local.broken && !self.offline => {
                 let label = if local.unfinished { "Reprendre" } else { "Mettre à jour" };
                 if action_button(ui, &format!("{REFRESH}   {label}"), ACCENT, ON_ACCENT, size, true).clicked() {
@@ -2268,7 +2426,11 @@ impl HubApp {
             (false, Some(latest)) => {
                 let label = if local.unfinished { "Reprendre" } else { "Installer" };
                 if action_button(ui, &format!("{DOWNLOAD}   {label}"), RAISED, TEXT, size, true).clicked() {
-                    self.install(slug, latest.clone());
+                    if local.unfinished {
+                        self.install(slug, latest.clone());
+                    } else {
+                        self.ask_install(slug, latest.clone());
+                    }
                 }
             }
             (false, None) => {
@@ -2290,6 +2452,7 @@ impl HubApp {
         let in_library = self.in_library(game);
         let slug = game.slug.clone();
         let (mut close, mut obtain, mut report) = (false, false, false);
+        let folder = self.installed.games.contains_key(&slug).then(|| self.paths_of(&slug).game_dir(&slug).display().to_string());
         let can_report = self.installed.games.contains_key(&slug) && !self.offline;
         let offline = self.offline;
         let modal = egui::Modal::new(egui::Id::unique("game_details"))
@@ -2317,6 +2480,10 @@ impl HubApp {
                     if !latest.changelog.is_empty() {
                         ui.label(RichText::new(&latest.changelog).color(TEXT));
                     }
+                }
+                if let Some(folder) = &folder {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(format!("Installé dans {folder}")).small().color(MUTED));
                 }
                 ui.add_space(14.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2399,6 +2566,60 @@ impl HubApp {
         }
     }
 
+    /// Installation d'un jeu : le joueur choisit le disque, celui par défaut étant déjà coché.
+    fn install_modal(&mut self, ctx: &egui::Context, games: &[GameInfo]) {
+        let Some(mut form) = self.install_form.take() else {
+            return;
+        };
+        let name = games.iter().find(|g| g.slug == form.slug).map_or(form.slug.as_str(), |g| g.name.as_str());
+        let size = form.version.size_bytes.max(0) as u64;
+        let fits = |d: &Disk| d.writable && d.free > size;
+        // Disque par défaut débranché, plein ou protégé : on en propose un autre.
+        if !self.disks.iter().any(|d| d.library == form.library && fits(d)) {
+            if let Some(disk) = self.disks.iter().find(|d| fits(d)) {
+                form.library = disk.library.clone();
+            }
+        }
+        let ready = self.disks.iter().any(|d| d.library == form.library && fits(d));
+        let (mut cancel, mut confirm) = (false, false);
+        let modal = egui::Modal::new(egui::Id::unique("install")).frame(modal_frame()).show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+            ui.label(RichText::new(format!("Installer {name}")).size(20.0).strong().color(TEXT));
+            ui.label(RichText::new("Sur quel disque télécharger et installer ce jeu ?").color(MUTED));
+            // La liste d'un jeu publié par morceaux ne dit rien de sa vraie taille.
+            if form.version.size_bytes >= SMALL_ARCHIVE {
+                ui.label(RichText::new(format!("Téléchargement : {}", bytes(size))).small().color(MUTED));
+            }
+            ui.add_space(6.0);
+            if self.disks.is_empty() {
+                ui.spinner();
+            }
+            egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                // Le disque par défaut en tête : c'est lui qui est coché, il doit se voir sans défiler.
+                let is_default = |d: &&Disk| d.library == self.settings.default_library;
+                let others = self.disks.iter().filter(|d| !is_default(d));
+                for disk in self.disks.iter().filter(is_default).chain(others) {
+                    let (selected, default) = (disk.library == form.library, is_default(&disk));
+                    if disk_row(ui, disk, selected, default, fits(disk)).clicked() {
+                        form.library = disk.library.clone();
+                    }
+                }
+            });
+            ui.add_space(10.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let size = egui::vec2(130.0, 38.0);
+                confirm = action_button(ui, "Installer", ACCENT, ON_ACCENT, size, ready).clicked();
+                cancel = action_button(ui, "Annuler", RAISED, TEXT, size, true).clicked();
+            });
+        });
+        if confirm {
+            self.install_in(&form.slug, form.version, form.library);
+        } else if !cancel && !modal.should_close() {
+            self.install_form = Some(form);
+        }
+    }
+
     fn uninstall_modal(&mut self, ctx: &egui::Context, games: &[GameInfo]) {
         let Some(slug) = self.confirm_uninstall.clone() else {
             return;
@@ -2408,11 +2629,8 @@ impl HubApp {
             .find(|g| g.slug == slug)
             .map(|g| g.name.clone())
             .unwrap_or_else(|| slug.clone());
-        let has_saves = self
-            .installed
-            .games
-            .get(&slug)
-            .is_some_and(|i| !i.preserve.is_empty());
+        let unplugged = self.installed.games.get(&slug).is_some_and(InstalledGame::unplugged);
+        let has_saves = !unplugged && self.installed.games.get(&slug).is_some_and(|i| !i.preserve.is_empty());
         let (mut cancel, mut confirm) = (false, false);
         let modal = egui::Modal::new(egui::Id::unique("confirm_uninstall"))
             .frame(modal_frame())
@@ -2420,10 +2638,12 @@ impl HubApp {
                 ui.set_width(380.0);
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
                 ui.label(RichText::new(format!("Désinstaller {name} ?")).size(20.0).strong().color(TEXT));
-                ui.label(
-                    RichText::new("Les fichiers du jeu seront supprimés de cet ordinateur. Vous pourrez le réinstaller à tout moment.")
-                        .color(MUTED),
-                );
+                let text = if unplugged {
+                    "Son disque est débranché : le jeu sera retiré de la liste, mais ses fichiers resteront sur ce disque."
+                } else {
+                    "Les fichiers du jeu seront supprimés de cet ordinateur. Vous pourrez le réinstaller à tout moment."
+                };
+                ui.label(RichText::new(text).color(MUTED));
                 if has_saves {
                     ui.add_space(6.0);
                     ui.checkbox(
@@ -2603,6 +2823,9 @@ impl eframe::App for HubApp {
             self.check_hub_update();
         }
         ctx.request_repaint_after(HUB_CHECK_EVERY);
+        if matches!(self.screen, Screen::Library) {
+            self.watch_disks(ctx);
+        }
         // Hors ligne : rien d'autre que des tentatives de reconnexion.
         if self.offline {
             if self.last_reconnect.elapsed() >= RECONNECT_EVERY {
@@ -2758,6 +2981,41 @@ fn setting_row(ui: &mut egui::Ui, title: &str, desc: Option<&str>, right: impl F
             });
         });
     ui.add_space(2.0);
+}
+
+/// Place d'un disque : « 155 Go libres sur 2,7 To ».
+fn disk_space(disk: &Disk) -> String {
+    if disk.writable {
+        format!("{} libres sur {}", bytes(disk.free), bytes(disk.total))
+    } else {
+        "Ce compte n'a pas le droit d'y écrire".into()
+    }
+}
+
+/// Un disque à choisir : son nom, sa place et une barre d'occupation.
+fn disk_row(ui: &mut egui::Ui, disk: &Disk, selected: bool, default: bool, enabled: bool) -> egui::Response {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 66.0), sense);
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    let hovered = enabled && resp.hovered();
+    painter.rect_filled(rect, CornerRadius::ZERO, if selected || hovered { RAISED } else { BG });
+    if selected {
+        painter.rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height())), CornerRadius::ZERO, ACCENT);
+    }
+    let (left, right) = (rect.left() + 18.0, rect.right() - 18.0);
+    let color = if enabled { TEXT } else { MUTED };
+    let font = egui::FontId::proportional;
+    painter.text(egui::pos2(left, rect.top() + 20.0), Align2::LEFT_CENTER, format!("{DISK}   {}", disk.name), font(15.0), color);
+    if default {
+        painter.text(egui::pos2(right, rect.top() + 20.0), Align2::RIGHT_CENTER, "Par défaut", font(12.5), MUTED);
+    }
+    let space = if enabled || !disk.writable { disk_space(disk) } else { format!("Pas assez de place : {}", disk_space(disk)) };
+    painter.text(egui::pos2(left, rect.top() + 40.0), Align2::LEFT_CENTER, space, font(12.5), MUTED);
+    let bar = egui::Rect::from_min_max(egui::pos2(left, rect.bottom() - 12.0), egui::pos2(right, rect.bottom() - 9.0));
+    painter.rect_filled(bar, CornerRadius::ZERO, BORDER);
+    let used = fraction(disk.total.saturating_sub(disk.free), disk.total);
+    painter.rect_filled(bar.with_max_x(bar.left() + bar.width() * used), CornerRadius::ZERO, MUTED);
+    if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp }
 }
 
 /// Interrupteur carré.
@@ -2970,7 +3228,7 @@ fn remaining(seconds: f64) -> String {
 }
 
 pub(crate) fn bytes(n: u64) -> String {
-    const UNITS: [&str; 4] = ["o", "Ko", "Mo", "Go"];
+    const UNITS: [&str; 5] = ["o", "Ko", "Mo", "Go", "To"];
     let mut value = n as f64;
     let mut unit = 0;
     while value >= 1000.0 && unit < UNITS.len() - 1 {

@@ -116,12 +116,17 @@ impl Kept {
 ///
 /// Un gros jeu se publie par morceaux : son archive ne contient qu'une liste, et la suite se passe
 /// dans `chunks`. `control` permet alors de mettre en pause, ou d'arrêter puis de reprendre.
+///
+/// Le jeu va dans le dossier de jeux de `paths`. `elsewhere` : les dossiers de jeux des autres
+/// disques, où une ancienne installation a pu laisser les sauvegardes du joueur.
+#[allow(clippy::too_many_arguments)]
 pub async fn install_game(
     api: &Api,
     paths: &Paths,
     slug: &str,
     version: &GameVersionInfo,
     preserve: &[String],
+    elsewhere: Vec<PathBuf>,
     control: Arc<Control>,
     report: Report,
 ) -> Result<Done> {
@@ -129,6 +134,13 @@ pub async fn install_game(
     let mut preserve = preserve.to_vec();
     if !preserve.iter().any(|p| p == MODS_DIR) {
         preserve.push(MODS_DIR.to_string());
+    }
+    if let Some(library) = paths.library() {
+        // Seul le dossier de jeux est créé : si le disque a été débranché entre-temps, rien ne
+        // doit s'écrire à sa place sur le disque système.
+        if !library.is_dir() {
+            fs::create_dir(library).with_context(|| format!("impossible de créer {}", library.display()))?;
+        }
     }
     let archive = paths.downloads_dir().join(format!("{slug}.part"));
     let result = async {
@@ -145,11 +157,18 @@ pub async fn install_game(
         .await?;
 
         let final_dir = paths.game_dir(slug);
+        let (to, keep, name) = (final_dir.clone(), preserve.clone(), slug.to_string());
+        tokio::task::spawn_blocking(move || {
+            elsewhere.iter().try_for_each(|games| bring_saves(&games.join(&name), &to, &keep))
+        })
+        .await?
+        .context("vos sauvegardes n'ont pas pu être déplacées sur ce disque")?;
+
         if let Some(list) = chunks::read_list(&archive)? {
             let options = chunks::Options::default();
             let outcome = chunks::install(final_dir, list, Some(&version.version), &preserve, control, report, options).await?;
             return Ok(Done {
-                game: InstalledGame { version: version.version.clone(), executable: outcome.executable, preserve },
+                game: InstalledGame { version: version.version.clone(), executable: outcome.executable, preserve, library: paths.library().cloned() },
                 rebuilt: outcome.rebuilt,
             });
         }
@@ -169,6 +188,7 @@ pub async fn install_game(
                 version: version.version.clone(),
                 executable: version.executable.clone(),
                 preserve,
+                library: paths.library().cloned(),
             },
             rebuilt: 0,
         })
@@ -357,13 +377,92 @@ pub fn uninstall_game(paths: &Paths, slug: &str, preserve: &[String], wipe: bool
         return Ok(());
     }
     let kept = Kept::new(if wipe { &[] } else { preserve });
-    remove_except(&dir, "", &kept).context("suppression impossible (jeu en cours ?)")
+    remove_except(&dir, "", &kept).context("suppression impossible (jeu en cours ?)")?;
+    // Dernier jeu de ce disque : on n'y laisse pas de dossier vide.
+    if let Some(library) = paths.library() {
+        let _ = fs::remove_dir(library);
+    }
+    Ok(())
+}
+
+/// Déplace les sauvegardes laissées dans `from` par une désinstallation vers `to`, le dossier du
+/// même jeu sur un autre disque. Ne touche à rien si `from` contient encore un vrai jeu (celui d'un
+/// autre ordinateur, sur un disque partagé) ou si `to` a déjà les siennes.
+fn bring_saves(from: &Path, to: &Path, preserve: &[String]) -> Result<()> {
+    if from == to || !from.is_dir() || to.exists() && fs::read_dir(to)?.next().is_some() {
+        return Ok(());
+    }
+    if !only_kept(from, "", &Kept::new(preserve))? {
+        return Ok(());
+    }
+    // Copie à côté, puis mise en place : une copie interrompue ne passe pas pour des sauvegardes.
+    let copy = to.with_file_name(format!(".{}.saves", to.file_name().unwrap_or_default().to_string_lossy()));
+    if copy.exists() {
+        fs::remove_dir_all(&copy)?;
+    }
+    let copied = copy_dir(from, &copy).and_then(|()| {
+        if to.exists() {
+            fs::remove_dir(to)?;
+        }
+        fs::rename(&copy, to)
+    });
+    if let Err(e) = copied {
+        let _ = fs::remove_dir_all(&copy);
+        return Err(e.into());
+    }
+    // Les originaux ne partent qu'une fois la copie en place. S'ils résistent, ils ne gênent pas.
+    let _ = fs::remove_dir_all(from);
+    Ok(())
+}
+
+/// Vrai si `dir` (chemin `rel` dans le jeu) contient des éléments à conserver et rien d'autre.
+fn only_kept(dir: &Path, rel: &str, kept: &Kept) -> io::Result<bool> {
+    let mut some = false;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if added_by_macos(&entry.file_name()) {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let child = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+        let ours = kept.contains(&child)
+            || entry.file_type()?.is_dir() && kept.below(&child) && only_kept(&entry.path(), &child, kept)?;
+        if !ours {
+            return Ok(false);
+        }
+        some = true;
+    }
+    Ok(some)
+}
+
+fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        // Ceux-là seraient recréés, ou non, selon le disque d'arrivée.
+        if added_by_macos(&entry.file_name()) {
+            continue;
+        }
+        let (source, target, kind) = (entry.path(), to.join(entry.file_name()), entry.file_type()?);
+        if kind.is_dir() {
+            copy_dir(&source, &target)?;
+        } else if kind.is_symlink() {
+            // Suivre un lien copierait autre chose que des sauvegardes, l'ignorer en perdrait.
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(fs::read_link(&source)?, &target)?;
+            #[cfg(not(unix))]
+            return Err(io::Error::other(format!("{} est un lien", source.display())));
+        } else {
+            fs::copy(&source, &target)?;
+        }
+    }
+    Ok(())
 }
 
 /// Efface le dossier `dir` (chemin `rel` dans le jeu), sauf ce qui est à conserver.
 fn remove_except(dir: &Path, rel: &str, kept: &Kept) -> io::Result<()> {
     if !kept.below(rel) {
-        return fs::remove_dir_all(dir);
+        return gone(fs::remove_dir_all(dir));
     }
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -377,9 +476,9 @@ fn remove_except(dir: &Path, rel: &str, kept: &Kept) -> io::Result<()> {
             remove_except(&path, &child, kept)?;
         } else if kind.is_symlink() {
             // Windows : un lien vers un dossier s'efface comme un dossier. Sa cible reste intacte.
-            fs::remove_file(&path).or_else(|_| fs::remove_dir(&path))?;
+            gone(fs::remove_file(&path).or_else(|_| fs::remove_dir(&path)))?;
         } else {
-            fs::remove_file(&path)?;
+            gone(fs::remove_file(&path))?;
         }
     }
     // Il n'y avait finalement rien à conserver ici.
@@ -387,6 +486,20 @@ fn remove_except(dir: &Path, rel: &str, kept: &Kept) -> io::Result<()> {
         fs::remove_dir(dir)?;
     }
     Ok(())
+}
+
+/// Ce qui a déjà disparu est effacé. Sur un disque exFAT ou FAT, macOS range les attributs de « x »
+/// dans un fichier « ._x », qui s'en va avec lui.
+fn gone(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// Fichiers que macOS ajoute lui-même dans les dossiers.
+fn added_by_macos(name: &std::ffi::OsStr) -> bool {
+    cfg!(target_os = "macos") && (name == ".DS_Store" || name.to_string_lossy().starts_with("._"))
 }
 
 /// Démarre le jeu dans son dossier d'installation.
@@ -482,4 +595,88 @@ pub fn restart() -> ! {
         let _ = Command::new(exe).args(std::env::args_os().skip(1)).spawn();
     }
     std::process::exit(0)
+}
+
+#[cfg(test)]
+mod disk_tests {
+    use super::*;
+
+    fn write(path: PathBuf, text: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn temp() -> PathBuf {
+        std::env::temp_dir().join(format!("epicube-hub-test-{}", uuid::Uuid::new_v4()))
+    }
+
+    #[test]
+    fn saves_left_by_an_uninstall_follow_the_game_to_another_disk() {
+        let root = temp();
+        let preserve = vec!["Jeu/Saved".to_string(), "mods".into()];
+        let a = Paths::at(root.join("app"));
+        let b = a.in_library(Some(root.join("disque/JeuxEpicube")));
+        fs::create_dir_all(b.games_dir()).unwrap();
+        write(a.game_dir("jeu").join("jeu.exe"), "programme");
+        write(a.game_dir("jeu").join("Jeu/Saved/monde/1.sav"), "partie");
+
+        // Encore installé : ce n'est pas un reste, on n'y touche pas.
+        bring_saves(&a.game_dir("jeu"), &b.game_dir("jeu"), &preserve).unwrap();
+        assert!(!b.game_dir("jeu").exists() && a.game_dir("jeu").join("jeu.exe").exists());
+
+        uninstall_game(&a, "jeu", &preserve, false).unwrap();
+        bring_saves(&a.game_dir("jeu"), &b.game_dir("jeu"), &preserve).unwrap();
+        assert_eq!(fs::read_to_string(b.game_dir("jeu").join("Jeu/Saved/monde/1.sav")).unwrap(), "partie");
+        assert!(!a.game_dir("jeu").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn saves_already_on_the_disk_are_never_replaced() {
+        let root = temp();
+        let preserve = vec!["saves".to_string()];
+        write(root.join("a/jeu/saves/1"), "ancienne");
+        write(root.join("b/jeu/saves/1"), "actuelle");
+        bring_saves(&root.join("a/jeu"), &root.join("b/jeu"), &preserve).unwrap();
+        assert_eq!(fs::read_to_string(root.join("b/jeu/saves/1")).unwrap(), "actuelle");
+        assert_eq!(fs::read_to_string(root.join("a/jeu/saves/1")).unwrap(), "ancienne");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// Essai sur un vrai disque : EPICUBE_HUB_DISQUE_ESSAI=/Volumes/CLE (exFAT de préférence).
+    /// Sans cette variable, il se fait dans le dossier temporaire.
+    #[test]
+    fn a_game_with_macos_attributes_uninstalls_and_moves() {
+        let root = temp();
+        let disk = std::env::var_os("EPICUBE_HUB_DISQUE_ESSAI").map_or_else(|| root.join("disque"), PathBuf::from);
+        let app = Paths::at(root.join("app"));
+        let paths = app.in_library(Some(disk.join(format!("essai-{}", uuid::Uuid::new_v4()))));
+        let preserve = vec!["saves".to_string()];
+        let dir = paths.game_dir("jeu");
+        for file in ["a.bin", "b.bin", "lib/c.bin", "saves/1"] {
+            write(dir.join(file), "contenu");
+            #[cfg(target_os = "macos")]
+            Command::new("xattr").args(["-w", "ch.epicube.essai", "1"]).arg(dir.join(file)).status().unwrap();
+        }
+        uninstall_game(&paths, "jeu", &preserve, false).unwrap();
+        assert!(!dir.join("a.bin").exists() && !dir.join("lib").exists() && dir.join("saves/1").exists());
+        bring_saves(&dir, &app.game_dir("jeu"), &preserve).unwrap();
+        assert!(app.game_dir("jeu").join("saves/1").exists() && !dir.exists());
+        let _ = fs::remove_dir_all(paths.games_dir());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_last_uninstall_leaves_no_empty_folder_on_the_disk() {
+        let root = temp();
+        let paths = Paths::at(root.join("app")).in_library(Some(root.join("disque/JeuxEpicube")));
+        for slug in ["un", "deux"] {
+            write(paths.game_dir(slug).join("jeu"), "programme");
+        }
+        uninstall_game(&paths, "un", &[], false).unwrap();
+        assert!(paths.game_dir("deux").join("jeu").exists());
+        uninstall_game(&paths, "deux", &[], false).unwrap();
+        assert!(!paths.games_dir().exists() && root.join("disque").exists());
+        let _ = fs::remove_dir_all(root);
+    }
 }

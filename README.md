@@ -28,6 +28,8 @@ l'écran de connexion (« Réglages du serveur »).
 ## Ce que fait Epicube Hub
 
 - **Boutique et bibliothèque** : obtenir un jeu, l'installer, le lancer, le désinstaller.
+- **Choix du disque** : un disque par défaut dans les Paramètres, et la question posée à chaque
+  installation, avec la place libre de chacun.
 - **Mises à jour** : chaque nouvelle version d'un jeu est proposée dès sa sortie, ou installée
   automatiquement si le joueur le souhaite. Les sauvegardes et réglages sont conservés.
 - **Synchronisation avec GitHub** : un jeu lié à un dépôt GitHub suit ses releases tout seul.

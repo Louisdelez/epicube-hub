@@ -5,6 +5,7 @@ mod api;
 mod app;
 mod chunks;
 mod config;
+mod disks;
 mod server_defaults;
 mod game_auth;
 mod icons;

@@ -91,7 +91,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             origin: "https://github.com/".into(),
-            free_space,
+            free_space: crate::disks::free_space,
             first_wait: Duration::from_secs(1),
             give_up: Duration::from_secs(180),
         }
@@ -525,34 +525,6 @@ fn read_at(file: &fs::File, data: &mut [u8], pos: u64) -> io::Result<()> {
 #[cfg(unix)]
 fn write_at(file: &fs::File, data: &[u8], pos: u64) -> io::Result<()> {
     std::os::unix::fs::FileExt::write_all_at(file, data, pos)
-}
-
-/// Octets que ce compte peut encore écrire sur le disque de `dir`. `None` : on ne sait pas.
-#[cfg(windows)]
-fn free_space(dir: &Path) -> Option<u64> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
-    let mut free = 0u64;
-    // SAFETY : `wide` finit par un zéro, `free` vit pendant l'appel, les autres sorties sont facultatives.
-    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
-    (ok != 0).then_some(free)
-}
-
-#[cfg(unix)]
-#[allow(clippy::unnecessary_cast)] // ces champs n'ont pas la même taille sous macOS et sous Linux
-fn free_space(dir: &Path) -> Option<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
-    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY : `path` finit par un zéro ; `stat` n'est lu que si l'appel dit l'avoir rempli.
-    let stat = unsafe {
-        if libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) != 0 {
-            return None;
-        }
-        stat.assume_init()
-    };
-    Some(stat.f_bavail as u64 * stat.f_frsize as u64)
 }
 
 /// Place déjà prise sur le disque par un fichier en construction.

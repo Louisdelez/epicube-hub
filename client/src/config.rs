@@ -13,6 +13,8 @@ pub const DEFAULT_SERVER: &str = crate::server_defaults::PRODUCTION_SERVER;
 #[derive(Clone)]
 pub struct Paths {
     root: PathBuf,
+    /// Dossier de jeux choisi sur un autre disque. `None` : celui de l'application.
+    library: Option<PathBuf>,
 }
 
 impl Paths {
@@ -30,21 +32,34 @@ impl Paths {
 
     /// Dossier de données choisi explicitement.
     pub fn at(root: PathBuf) -> Self {
-        let paths = Self { root };
+        let paths = Self { root, library: None };
         let _ = fs::create_dir_all(paths.games_dir());
         let _ = fs::create_dir_all(paths.logs_dir());
         let _ = fs::create_dir_all(paths.downloads_dir());
         paths
     }
 
-    pub fn games_dir(&self) -> PathBuf {
+    /// Les mêmes emplacements, mais avec les jeux et leur téléchargement dans `library`.
+    pub fn in_library(&self, library: Option<PathBuf>) -> Self {
+        Self { root: self.root.clone(), library }
+    }
+    pub fn library(&self) -> Option<&PathBuf> {
+        self.library.as_ref()
+    }
+
+    /// Dossier de jeux de l'application, sur le disque où elle garde ses données.
+    pub fn app_games_dir(&self) -> PathBuf {
         self.root.join("games")
+    }
+    pub fn games_dir(&self) -> PathBuf {
+        self.library.clone().unwrap_or_else(|| self.app_games_dir())
     }
     pub fn game_dir(&self, slug: &str) -> PathBuf {
         self.games_dir().join(slug)
     }
+    /// L'archive d'un jeu se télécharge sur le disque où il sera installé.
     pub fn downloads_dir(&self) -> PathBuf {
-        self.root.join("downloads")
+        self.library.clone().unwrap_or_else(|| self.root.join("downloads"))
     }
     fn logs_dir(&self) -> PathBuf {
         self.root.join("logs")
@@ -108,6 +123,8 @@ pub struct Settings {
     pub last_login: String,
     /// Jeux en alpha dont l'avertissement au lancement ne doit plus s'afficher.
     pub alpha_notice_hidden: Vec<String>,
+    /// Dossier de jeux du disque proposé d'office à l'installation. `None` : celui de l'application.
+    pub default_library: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -121,6 +138,7 @@ impl Default for Settings {
             remember_me: true,
             last_login: String::new(),
             alpha_notice_hidden: Vec::new(),
+            default_library: None,
         }
     }
 }
@@ -187,21 +205,81 @@ pub struct InstalledGame {
     /// Fichiers et dossiers conservés lors des mises à jour (sauvegardes, réglages).
     #[serde(default)]
     pub preserve: Vec<String>,
+    /// Dossier de jeux où il est installé. `None` : celui de l'application.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library: Option<PathBuf>,
+}
+
+impl InstalledGame {
+    /// Vrai si le jeu est sur un disque qui n'est pas branché.
+    pub fn unplugged(&self) -> bool {
+        self.library.as_ref().is_some_and(|l| !l.is_dir())
+    }
 }
 
 #[derive(Serialize, Deserialize, Default)]
 pub struct Installed {
     pub games: BTreeMap<String, InstalledGame>,
+    /// Dossier de jeux choisi pour une première installation commencée : elle y reprendra.
+    #[serde(default)]
+    pub started: BTreeMap<String, PathBuf>,
 }
 
 impl Installed {
     pub fn load(paths: &Paths) -> Self {
         let mut installed: Self = load(&paths.installed_file());
-        // Oublie les jeux dont le dossier a été supprimé à la main.
-        installed.games.retain(|slug, _| paths.game_dir(slug).is_dir());
+        // Oublie les jeux dont le dossier a été supprimé à la main, pas ceux d'un disque débranché.
+        installed.games.retain(|slug, game| {
+            game.unplugged() || paths.in_library(game.library.clone()).game_dir(slug).is_dir()
+        });
         installed
+    }
+    /// Dossier de jeux où ce jeu est installé, ou en train de l'être.
+    pub fn library(&self, slug: &str) -> Option<PathBuf> {
+        match self.games.get(slug) {
+            Some(game) => game.library.clone(),
+            None => self.started.get(slug).cloned(),
+        }
     }
     pub fn save(&self, paths: &Paths) {
         save(&paths.installed_file(), self);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_game_on_an_unplugged_disk_is_not_forgotten() {
+        let root = std::env::temp_dir().join(format!("epicube-hub-test-{}", uuid::Uuid::new_v4()));
+        let paths = Paths::at(root.join("app"));
+        let disk = root.join("disque/JeuxEpicube");
+        let game = |library: Option<PathBuf>| InstalledGame { version: "1".into(), executable: "jeu".into(), preserve: vec![], library };
+        let mut installed = Installed::default();
+        installed.games.insert("dehors".into(), game(Some(disk.clone())));
+        installed.games.insert("efface".into(), game(None));
+        installed.save(&paths);
+
+        // Disque débranché : son jeu reste connu ; celui qu'on a effacé à la main est oublié.
+        let loaded = Installed::load(&paths);
+        assert_eq!(loaded.games.keys().collect::<Vec<_>>(), ["dehors"]);
+        assert!(loaded.games["dehors"].unplugged());
+        assert_eq!(loaded.library("dehors"), Some(disk.clone()));
+
+        // Rebranché : il est là, et il disparaît si son dossier a été supprimé.
+        fs::create_dir_all(disk.join("dehors")).unwrap();
+        assert!(!Installed::load(&paths).games["dehors"].unplugged());
+        fs::remove_dir(disk.join("dehors")).unwrap();
+        assert!(Installed::load(&paths).games.is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// La liste écrite par une version plus ancienne de l'application se lit toujours.
+    #[test]
+    fn an_older_list_of_games_still_loads() {
+        let old = r#"{"games":{"jeu":{"version":"1.0.0","executable":"jeu"}}}"#;
+        let installed: Installed = serde_json::from_str(old).unwrap();
+        assert_eq!(installed.library("jeu"), None);
     }
 }

@@ -34,9 +34,9 @@ rand = "0.10.4"
 chrono = "0.4.45"
 argon2 = "0.6.0"
 
-# Place libre sur le disque.
+# Disques de l'ordinateur et place libre.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug"] }

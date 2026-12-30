@@ -553,7 +553,7 @@ async fn a_complete_answer_to_a_partial_request_is_refused() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn missing_disk_space_is_said_before_writing_anything() {
-    assert!(free_space(&std::env::temp_dir()).is_some_and(|free| free > 0));
+    assert!(crate::disks::free_space(&std::env::temp_dir()).is_some_and(|free| free > 0));
     let bench = Bench::new();
     let files = game();
     let v1 = publish(&bench.server, "1.0.0", &files, &Published::default());

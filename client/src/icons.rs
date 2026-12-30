@@ -6,7 +6,9 @@
 pub const FONT: &[u8] = include_bytes!("../assets/lucide.ttf");
 
 pub const CLOUD_OFF: char = '\u{e08d}';
+pub const DISK: char = '\u{e0ed}';
 pub const DOWNLOAD: char = '\u{e0b2}';
+pub const FOLDER: char = '\u{e247}';
 pub const LIBRARY: char = '\u{e100}';
 pub const LOG_OUT: char = '\u{e10e}';
 pub const PAUSE: char = '\u{e12e}';

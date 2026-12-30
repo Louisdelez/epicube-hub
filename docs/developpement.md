@@ -14,7 +14,8 @@ outil de publication   ──┘            │
   à l'interface.
   - `app.rs` : état et interface ; `api.rs` : client HTTP ; `installer.rs` : téléchargement
     vérifié, installation, lancement, mise à jour de l'application ; `chunks.rs` : installation,
-    mise à jour et réparation des gros jeux par morceaux ; `config.rs` : fichiers locaux.
+    mise à jour et réparation des gros jeux par morceaux ; `disks.rs` : disques où installer ;
+    `config.rs` : fichiers locaux.
 - **`server/`** — serveur axum.
   - `auth.rs` : comptes et sessions ; `games.rs` : catalogue, bibliothèques, téléchargements ;
     `admin.rs` : publication ; `github.rs` : synchronisation des releases ; `web.rs` : site.
@@ -35,6 +36,19 @@ Variables utiles pour l'application :
 |---|---|
 | `EPICUBE_HUB_SERVER` | Adresse du serveur proposée par défaut |
 | `EPICUBE_HUB_DATA_DIR` | Dossier de données (session, réglages, jeux installés) |
+
+### Disques d'installation
+
+Chaque disque a un seul dossier de jeux : celui de l'application (`games/` dans ses données) sur le
+disque où elle se trouve, `JeuxEpicube/` à la racine des autres (dans le dossier du joueur sur le
+disque système). Le disque par défaut se règle dans les Paramètres (`default_library`), et l'application demande
+le disque à chaque première installation. Les mises à jour se font là où le jeu est déjà.
+
+- L'archive se télécharge et se décompresse sur le disque choisi.
+- `installed.json` retient le dossier de chaque jeu. Un jeu sur un disque débranché reste connu.
+- Les sauvegardes gardées par une désinstallation suivent le jeu si on le réinstalle ailleurs.
+
+Pour essayer sur un vrai disque : `EPICUBE_HUB_DISQUE_ESSAI=/Volumes/CLE cargo test -p epicube-hub disk`.
 
 Sous Linux, la compilation demande quelques bibliothèques système :
 

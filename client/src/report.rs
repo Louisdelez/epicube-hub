@@ -165,7 +165,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("epicube-hub-test-{}", uuid::Uuid::new_v4()));
         let paths = Paths::at(root.clone());
-        let game = InstalledGame { version: "1.0.0".into(), executable: "jeu.sh".into(), preserve: vec![] };
+        let game = InstalledGame { version: "1.0.0".into(), executable: "jeu.sh".into(), preserve: vec![], library: None };
         let dir = paths.game_dir("jeu");
         fs::create_dir_all(&dir).unwrap();
         let script = "#!/bin/sh\necho \"Rendu : essai\"\necho \"erreur fatale\" >&2\necho \"compte=$EPICUBE_JETON\"\necho \"panicked at main.rs\" > plantage.txt\nexit 101\n";
@@ -190,7 +190,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("epicube-hub-test-{}", uuid::Uuid::new_v4()));
         let paths = Paths::at(root.clone());
-        let game = InstalledGame { version: "1.0.0".into(), executable: "jeu.sh".into(), preserve: vec![] };
+        let game = InstalledGame { version: "1.0.0".into(), executable: "jeu.sh".into(), preserve: vec![], library: None };
         let dir = paths.game_dir("jeu");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("jeu.sh"), "#!/bin/sh\necho bonjour\n").unwrap();
@@ -207,7 +207,7 @@ mod tests {
     fn only_a_crash_file_written_during_the_run_counts() {
         let root = std::env::temp_dir().join(format!("epicube-hub-test-{}", uuid::Uuid::new_v4()));
         let paths = Paths::at(root.clone());
-        let game = InstalledGame { version: "1.0.0".into(), executable: "jeu".into(), preserve: vec![] };
+        let game = InstalledGame { version: "1.0.0".into(), executable: "jeu".into(), preserve: vec![], library: None };
         let dir = paths.game_dir("jeu");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(CRASH_FILE), "ancien plantage").unwrap();

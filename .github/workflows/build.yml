@@ -137,6 +137,11 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo test --release --locked -p epicube-hub game_auth::tests
 
+      # Les disques ne se lisent pas de la même façon d'un système à l'autre.
+      - name: Disques d'installation
+        shell: bash
+        run: cargo test --release --locked -p epicube-hub disk
+
       - name: Publication dans la release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
