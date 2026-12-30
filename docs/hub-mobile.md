@@ -42,6 +42,7 @@ par le frontal sous **mobile.epicube.ch/jeux/<nom>/** (fichiers statiques dans
 |---|---|
 | Tri de Potions | https://mobile.epicube.ch/jeux/tri-potions/ |
 | Fourmis Gourmandes | https://mobile.epicube.ch/jeux/fourmis-gourmandes/ |
+| Billard | https://mobile.epicube.ch/jeux/billard/ |
 
 Chaque jeu est une application installable à part (son manifeste et son service worker ont pour portée
 `/jeux/<nom>/`). Comme ils partagent l'adresse de la boutique : le service worker de la boutique ignore
